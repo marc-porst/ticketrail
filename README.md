@@ -185,21 +185,35 @@ back. If something didn't work, it says why.
 ### Speaking instead of typing 🎤
 
 Click the **microphone** next to **Send**, in the board chat or on a card, and say your message. The
-words appear in the box as you speak. Click the microphone again when you're done, check the text and
-press **Send**. Whatever you had typed before stays in front of it.
+words appear in the box as you speak. Whatever you had typed before stays in front of them.
+
+The checkbox **Send when I stop speaking** under the text box decides what happens at the end:
+- **On** (the normal setting): the message is sent when you click the microphone again, after two
+  seconds of silence, or when you let go of the space bar.
+- **Off:** the text stays in the box. Check it, then press **Send** or <kbd>Enter</kbd>.
+
+Every chat remembers its own choice: the board chat of each space, and each card.
+
+**Quicker: hold the space bar.** Hold <kbd>Space</kbd>, wait for *Listening*, speak, and let go. You
+can pause as long as you like while you hold it. It works with the chat closed, too:
+- **A card is open:** its chat opens and listens.
+- **No card is open:** the board chat opens and listens.
+
+A short press does what it always did. Holding does nothing while you are in another text field, or
+while another window such as Settings, Skills or Relations is open.
 
 **Esc** stops listening without sending. Typing or pressing **Send** stops it too.
 
 In Settings ⚙️ → **Voice** (remembered in this browser only):
 - **Language:** normally your browser's language. Speak English on a German computer? Choose English
   here. The line under the box shows which language it is listening for.
-- **Send when I stop talking:** sends after two seconds of silence, or when you click the microphone
-  again. Off by default. Together with [commands](#telling-the-chat-what-to-do-) it lets you run the
-  board by voice.
+- **Send when I stop speaking:** the starting value for chats where you haven't touched the checkbox.
+  Together with [commands](#telling-the-chat-what-to-do-) it lets you run the board by voice.
 
 > 💡 Good to know
 > - **Privacy:** your browser does the listening, and it may send what you say to its maker's speech
->   service (Chrome usually uses Google). Ticketrail never listens without your click and keeps no audio.
+>   service (Chrome usually uses Google). Ticketrail listens only when you click the
+>   microphone or hold the space bar, and keeps no audio.
 > - The first time, the browser asks for permission to use the microphone.
 > - It needs a browser with speech recognition, such as Chrome, Edge or Safari. In others there is no
 >   microphone button.
@@ -298,7 +312,7 @@ On the map you can:
 
 - 💬 **Board chat:** the blue **Chat** button at the bottom right answers questions about
   [the whole board](#asking-about-the-whole-board-) and [does what you tell it](#telling-the-chat-what-to-do-).
-- 🎤 **Voice:** [speak your message](#speaking-instead-of-typing-) in any chat.
+- 🎤 **Voice:** [speak your message](#speaking-instead-of-typing-) in any chat, or hold the space bar while you talk.
 - 🔎 **Search:** press <kbd>/</kbd> and type a word to find any card.
 - 🗑️ **Delete a card:** **Delete card** at the bottom of a card. It asks first, because deleting
   can't be undone, and tells you which cards will lose their link to it. Tick *Don't show this
@@ -813,8 +827,10 @@ parts are different by now. The buttons call `POST …/chat/actions` and `POST �
 with `{message, action, do}`, where `do` is `confirm`, `keep` or `undo`.
 
 **Voice input** is all in the browser: the microphone in the chat box uses its `SpeechRecognition`
-(`webkitSpeechRecognition` in Chrome and Safari), starts only on a click and writes the words into
-the box. The server only ever gets the text. Language and automatic sending are kept in the browser's
+(`webkitSpeechRecognition` in Chrome and Safari), starts only on a click or while the space bar is held
+(from 400 ms; outside the box, `useHoldAnywhere` opens the chat first), and writes the words into the box. While it is held, recognition that the browser ends
+by itself is started again; if the window loses the focus, it stops and nothing is sent. The server only ever
+gets the text. The language, automatic sending and each chat's own choice (`pk:speech-auto-send:<chat>`) are kept in the browser's
 `localStorage`, not in `config.json`.
 
 The hooks are written per machine and point at the installed CLI by its absolute path, so they

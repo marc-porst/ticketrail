@@ -57,6 +57,8 @@ export function Settings({
       <button
         onClick={() => setOpen((v) => !v)}
         aria-label="Settings"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         title={muted ? 'Alerts are off' : 'Settings'}
         className="rounded-md p-1.5 text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
       >
@@ -215,13 +217,13 @@ function VoiceSettings() {
             </select>
           </label>
           <Toggle
-            label="Send when I stop talking"
-            hint="After two seconds of silence, or when you click the microphone again. Esc stops without sending"
+            label="Send when I stop speaking"
+            hint="For chats where you have not set the checkbox under the text box yourself"
             checked={voice.autoSend}
             onChange={(autoSend) => save({ autoSend })}
           />
           <p className="px-2 py-1.5 text-[10.5px] leading-snug text-zinc-500">
-            For the microphone in the chats. Your browser may send what you say to its maker's speech service (Chrome: Google).
+            For the microphone in the chats. Or hold the space bar while you speak: it opens the chat of the open card, or else the board chat. Your browser may send what you say to its maker's speech service (Chrome: Google).
             Ticketrail keeps no audio. This browser only.
           </p>
           {window.isSecureContext === false && <p className="px-2 pb-1.5 text-[10.5px] leading-snug text-amber-300/80">{INSECURE}</p>}

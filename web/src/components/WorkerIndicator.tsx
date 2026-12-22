@@ -58,6 +58,7 @@ export function WorkerIndicator({
     <span ref={box} className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
+        aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`Workers: ${indicator.label}`}
         title={indicator.title || undefined}

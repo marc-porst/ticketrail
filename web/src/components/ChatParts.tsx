@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { languageName } from '../lib/speech.ts';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { chatAutoSend, languageName, saveChatAutoSend, watchSpeech } from '../lib/speech.ts';
 import { cx } from '../lib/ui.ts';
-import { useSpeech, type Speech } from '../lib/useSpeech.ts';
+import { useHoldToTalk, useSpeech, type Speech } from '../lib/useSpeech.ts';
 import type { ActionClick } from '../lib/api.ts';
 import { canUndo, undoProblem, type ChatAction, type ChatState, type Folder, type Task } from '../lib/types.ts';
 
@@ -154,14 +154,17 @@ function ActionRow({
   );
 }
 
-/** The box to write or speak in. Enter sends, Shift+Enter starts a new line. */
+/** The box to write or speak in. Enter sends, Shift+Enter starts a new line, holding the space bar listens. */
 export function ChatComposer({
+  chat,
   draft,
   onDraft,
   onSend,
   placeholder,
   focus = false,
 }: {
+  /** Tells this chat from the others: each remembers whether speaking sends by itself. */
+  chat: string;
   draft: string;
   onDraft: (text: string) => void;
   /** Gets the trimmed text; the box is empty by then. */
@@ -180,13 +183,22 @@ export function ChatComposer({
     onDraft('');
     onSend(text);
   };
-  const speech = useSpeech(draft, onDraft, submit);
+  const autoSend = useSyncExternalStore(watchSpeech, () => chatAutoSend(chat));
+  const speech = useSpeech(draft, onDraft, submit, autoSend);
+  const onSpace = useHoldToTalk(chat, box, speech, draft, onDraft);
+  // a phone has no space bar to hold
+  const canHold = speech.supported && window.matchMedia?.('(pointer: coarse)').matches !== true;
   const send = () => {
     // or the last words would land in the emptied box
     speech.cancel();
     submit(draft);
   };
   const on = speech.status !== 'off';
+  const hint = speech.holding
+    ? `Let go to ${autoSend ? 'send' : 'finish'}, Esc stops.`
+    : autoSend
+      ? 'Sends when you stop speaking, Esc stops.'
+      : 'Esc stops.';
   useEffect(() => {
     if (on && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [on, draft]);
@@ -197,13 +209,14 @@ export function ChatComposer({
           ref={box}
           rows={2}
           value={draft}
-          placeholder={placeholder}
+          placeholder={canHold ? `${placeholder} Hold space to speak` : placeholder}
           onChange={(e) => {
             // typing takes over: spoken words must not overwrite it
             speech.cancel();
             onDraft(e.target.value);
           }}
           onKeyDown={(e) => {
+            onSpace(e);
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               send();
@@ -236,8 +249,23 @@ export function ChatComposer({
         {speech.problem ??
           (speech.status === 'starting'
             ? 'Starting the microphone. Allow it if your browser asks.'
-            : on && `Listening for ${languageName(speech.language)}. Esc stops.`)}
+            : speech.status === 'sending'
+              ? autoSend
+                ? 'Sending…'
+                : 'Taking in the last words…'
+              : on && `Listening for ${languageName(speech.language)}. ${hint}`)}
       </p>
+      {speech.supported && (
+        <label className="mt-1.5 flex w-fit cursor-pointer items-center gap-1.5 text-[11.5px] text-zinc-500 hover:text-zinc-300">
+          <input
+            type="checkbox"
+            checked={autoSend}
+            onChange={(e) => saveChatAutoSend(chat, e.target.checked)}
+            className="size-3.5 accent-sky-500"
+          />
+          Send when I stop speaking
+        </label>
+      )}
     </>
   );
 }
