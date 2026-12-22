@@ -1,5 +1,5 @@
 import type { Connection } from './useBoard.ts';
-import type { Task, WorkerPresence } from './types.ts';
+import type { Folder, Task, WorkerPresence } from './types.ts';
 
 /** A worker that ran a command this recently still counts as there between cards. */
 export const READY_GRACE_MS = 45_000;
@@ -70,6 +70,17 @@ export function describeIndicator(
     title: 'Nothing is working this board. Run /ticketrail-work in Claude Code to start a worker.',
     pulse: false,
   };
+}
+
+/**
+ * Would nobody pick this queued card up? True when the card waits in Plan or
+ * Implement, its folder has no session of its own, and no worker is around.
+ */
+export function nobodyToWork(task: Task, folders: Folder[], workers: WorkerPresence | undefined, tasks: Task[], now: number = Date.now()): boolean {
+  if (!workers || (task.column !== 'plan' && task.column !== 'implement')) return false;
+  if (folders.some((f) => f.id === task.folder && f.ownSession)) return false;
+  if (workers.waiting > 0 || tasks.some((t) => t.column === 'in-progress')) return false;
+  return !workers.lastSeen || now - Date.parse(workers.lastSeen) >= READY_GRACE_MS;
 }
 
 /**

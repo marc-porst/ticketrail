@@ -36,9 +36,11 @@ import {
   normalizeTask,
   now,
   openInGroup,
+  openOffer,
   pendingQuestion,
   type ActivityEntry,
   type ActivityKind,
+  type ChatSession,
   type Column,
   type Message,
   type Mode,
@@ -76,6 +78,8 @@ export interface BoardConfig {
   liveSession: boolean;
   /** Save a copy of each run's session in .ticketrail/sessions/ when it ends. */
   keepSessions: boolean;
+  /** Claude answers chat messages directly; off, they are notes for the next run. */
+  chatReplies: boolean;
   /** false: never install the Claude Code hooks (questions and terminal waits on the card). */
   hooks?: boolean;
 }
@@ -88,6 +92,7 @@ export const DEFAULT_CONFIG: BoardConfig = {
   recordModel: true,
   liveSession: true,
   keepSessions: true,
+  chatReplies: true,
 };
 
 /**
@@ -109,7 +114,7 @@ function requireAgentName(name: string): string {
   return name;
 }
 
-function writeJsonAtomic(file: string, data: unknown): void {
+export function writeJsonAtomic(file: string, data: unknown): void {
   const dir = path.dirname(file);
   const tmp = path.join(dir, `.tmp-${path.basename(file)}-${process.pid}-${Date.now()}`);
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
@@ -140,7 +145,7 @@ export interface SavedSession {
 /** The most entries a saved run keeps: the last ones. Output in each is already cut short. */
 export const MAX_SAVED_ENTRIES = 2000;
 
-function readJson<T>(file: string): T | null {
+export function readJson<T>(file: string): T | null {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
   } catch {
@@ -331,7 +336,7 @@ export class Store {
 
   /** Apply a partial settings change and return the whole config. */
   updateSettings(
-    changes: Partial<Pick<BoardConfig, 'title' | 'keepSessions'>> & { notifications?: Partial<NotificationSettings> },
+    changes: Partial<Pick<BoardConfig, 'title' | 'keepSessions' | 'chatReplies'>> & { notifications?: Partial<NotificationSettings> },
   ): BoardConfig {
     return withLock(this.paths.boardLock, () => {
       const current = this.config();
@@ -339,6 +344,7 @@ export class Store {
         ...current,
         ...(typeof changes.title === 'string' && changes.title.trim() ? { title: changes.title.trim() } : {}),
         ...(typeof changes.keepSessions === 'boolean' ? { keepSessions: changes.keepSessions } : {}),
+        ...(typeof changes.chatReplies === 'boolean' ? { chatReplies: changes.chatReplies } : {}),
         notifications: { ...current.notifications, ...(changes.notifications ?? {}) },
       };
       this.saveConfig(next);
@@ -493,6 +499,7 @@ export class Store {
         attachments: [],
         activity: [],
         messages: [],
+        chatSession: null,
         waiting: null,
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -557,35 +564,45 @@ export class Store {
       const target = changes.column ?? (reordering ? task.column : null);
       if (!target) return;
 
-      // The single choke point for every move -- the drag, the detail buttons and
-      // `ticketrail move` all land here -- so one guard covers all three.
-      if (target === 'implement' && isReadOnlyType(task.type)) {
-        throw refuse(
-          409,
-          `${task.type === 'investigation' ? 'An' : 'A'} ${TYPE_LABELS[task.type!]} card never writes code, ` +
-            'so it cannot go to Implement. ' +
-            (task.type === 'investigation'
-              ? 'Use "Create implementation task" under its plan instead.'
-              : 'Move it to Plan and Claude will answer it there.'),
-        );
-      }
-
-      const leaving = task.column;
-      const siblings = this.column(target).filter((t) => t.id !== id).map((t) => t.order);
-      task.column = target;
-      task.order = reordering ? orderBetween(changes.before, changes.after) : orderFirst(siblings);
-
-      if (leaving === target) return;
-      if (leaving === 'in-progress') task.cancelRequested = true;
-      // dragged off the run altogether: whatever the session does next is not this card's
-      if (target !== 'in-progress' && target !== 'user-input') this.endSession(task);
-      if (target !== 'user-input') task.returnColumn = null;
-      if (target === 'plan' || target === 'implement') {
-        task.cancelRequested = false;
-        task.finishedAt = null;
-      }
-      task.activity.push({ at: now(), kind: 'status', text: `Moved to ${COLUMN_LABELS[target]}.` });
+      this.relocate(task, target, reordering ? { before: changes.before, after: changes.after } : null);
     });
+  }
+
+  /** Put a card in a lane, inside an update that already holds the lock. */
+  private relocate(
+    task: Task,
+    target: Column,
+    between: { before?: string | null; after?: string | null } | null = null,
+    note = `Moved to ${COLUMN_LABELS[target]}.`,
+  ): void {
+    // The single choke point for every move -- the drag, the detail buttons and
+    // `ticketrail move` all land here -- so one guard covers all three.
+    if (target === 'implement' && isReadOnlyType(task.type)) {
+      throw refuse(
+        409,
+        `${task.type === 'investigation' ? 'An' : 'A'} ${TYPE_LABELS[task.type!]} card never writes code, ` +
+          'so it cannot go to Implement. ' +
+          (task.type === 'investigation'
+            ? 'Use "Create implementation task" under its plan instead.'
+            : 'Move it to Plan and Claude will answer it there.'),
+      );
+    }
+
+    const leaving = task.column;
+    const siblings = this.column(target).filter((t) => t.id !== task.id).map((t) => t.order);
+    task.column = target;
+    task.order = between ? orderBetween(between.before, between.after) : orderFirst(siblings);
+
+    if (leaving === target) return;
+    if (leaving === 'in-progress') task.cancelRequested = true;
+    // dragged off the run altogether: whatever the session does next is not this card's
+    if (target !== 'in-progress' && target !== 'user-input') this.endSession(task);
+    if (target !== 'user-input') task.returnColumn = null;
+    if (target === 'plan' || target === 'implement') {
+      task.cancelRequested = false;
+      task.finishedAt = null;
+    }
+    task.activity.push({ at: now(), kind: 'status', text: note });
   }
 
   private requireFolder(id: string): Folder {
@@ -837,6 +854,62 @@ export class Store {
       }
     });
     return { task, message: created };
+  }
+
+  /**
+   * A direct answer from the board's chat Claude. It never blocks the card.
+   * `start` is the user's typed go-ahead as Claude understood it: it counts
+   * only if Claude had offered exactly that before; otherwise it becomes an
+   * offer, so one misread message can never start work.
+   */
+  chatReply(
+    id: string,
+    reply: { text: string; offer?: boolean; start?: Mode | null; session?: ChatSession | null },
+  ): Task {
+    return this.update(id, (t) => {
+      const offered = openOffer(t);
+      const wants = Boolean(reply.offer || reply.start);
+      const start = reply.start && offered && !this.offerProblem(t, reply.start) ? reply.start : null;
+      t.messages.push({
+        id: makeId('m'),
+        at: now(),
+        role: 'claude',
+        text: reply.text,
+        chat: true,
+        // a question card is answered right here, so there is nothing to start
+        ...(wants && !start && t.type !== 'question' && t.column !== 'in-progress' ? { offer: true as const } : {}),
+      });
+      if (reply.session !== undefined) t.chatSession = reply.session;
+      if (start) this.takeOffer(t, offered!, start);
+    });
+  }
+
+  /** The user clicked one of the buttons under a chat offer. */
+  startFromChat(id: string, mode: Mode): Task {
+    return this.update(id, (t) => {
+      const problem = this.offerProblem(t, mode);
+      if (problem) throw refuse(409, problem);
+      const offered = openOffer(t);
+      if (!offered) throw refuse(409, 'That offer is not open any more');
+      this.takeOffer(t, offered, mode);
+    });
+  }
+
+  private offerProblem(t: Task, mode: Mode): string | null {
+    if (t.column === 'in-progress') return 'Claude is already working on this card';
+    if (t.waiting || pendingQuestion(t)) return 'Claude is waiting for an answer on this card first';
+    if (mode === 'implement' && isReadOnlyType(t.type)) return `${TYPE_LABELS[t.type!]} cards never write code`;
+    return null;
+  }
+
+  private takeOffer(t: Task, offered: Message, mode: Mode): void {
+    offered.offerTaken = mode;
+    if (t.column !== mode) this.relocate(t, mode, null, `Moved to ${COLUMN_LABELS[mode]} from the chat.`);
+  }
+
+  /** Forget the chat's Claude session, so its next answer starts from the card and the thread. */
+  resetChat(id: string): void {
+    if (this.get(id)?.chatSession) this.update(id, (t) => void (t.chatSession = null));
   }
 
   /** Park a task on "User Input" with a blocking question. */

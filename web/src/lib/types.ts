@@ -26,6 +26,7 @@ export {
   TYPE_LABELS,
   isReadOnlyType,
   needsUser,
+  openOffer,
   normalizeTask,
   pendingQuestion,
 } from '../../../src/core/task.ts';
@@ -42,6 +43,8 @@ export {
 export { modelLabel } from '../../../src/core/model.ts';
 
 export type { FolderSessionState, WaitingWorker, WorkerPresence } from '../../../src/core/presence.ts';
+export type { BoardMessage, CardIdea } from '../../../src/core/board-chat.ts';
+export type { ChatState } from '../../../src/server/chat-runner.ts';
 export type { Skill, SkillSummary } from '../../../src/core/skills.ts';
 export type { Agent, AgentSummary } from '../../../src/core/agents.ts';
 export { AGENT_TEMPLATES } from '../../../src/core/agent-templates.ts';
@@ -72,6 +75,14 @@ export interface BoardSnapshot {
   settings?: NotificationSettings;
   /** Whether runs' sessions are saved with their cards. Absent from an older server. */
   keepSessions?: boolean;
+  /** Whether Claude answers chat messages directly. Absent from an older server. */
+  chatReplies?: boolean;
+  /** Whether that works from this browser: only on the machine serving the board. */
+  chatLocal?: boolean;
+  /** The conversation about the whole board. Absent from an older server. */
+  boardChat?: import('../../../src/core/board-chat.ts').BoardMessage[];
+  /** Chats Claude is answering right now, or failed to: a card's, or `board`. */
+  chat?: import('../../../src/server/chat-runner.ts').ChatState[];
   /** Absent when an older server is serving this page. */
   project?: Project;
   columns: ColumnMeta[];

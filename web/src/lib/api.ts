@@ -1,4 +1,4 @@
-import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, Folder, FolderColor, FolderPermissionMode, NotificationSettings, ImportResult, RepoScan, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
+import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, Folder, FolderColor, FolderPermissionMode, BoardMessage, Mode, NotificationSettings, ImportResult, RepoScan, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -20,6 +20,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw Object.assign(new Error(body.error ?? `Request failed (${res.status})`), { status: res.status });
   }
   return (await res.json()) as T;
+}
+
+export interface BoardSettings {
+  title: string;
+  notifications: NotificationSettings;
+  keepSessions: boolean;
+  chatReplies: boolean;
 }
 
 export interface ProjectView {
@@ -64,20 +71,42 @@ export function apiFor(projectId: string) {
   board: () => request<BoardSnapshot>(`${base}/board`),
 
   settings: () =>
-    request<{ title: string; notifications: NotificationSettings; keepSessions: boolean }>(`${base}/settings`),
+    request<BoardSettings>(`${base}/settings`),
 
   saveSettings: (notifications: Partial<NotificationSettings>) =>
-    request<{ title: string; notifications: NotificationSettings; keepSessions: boolean }>(`${base}/settings`, {
+    request<BoardSettings>(`${base}/settings`, {
       method: 'PATCH',
       body: JSON.stringify({ notifications }),
     }),
 
   /** Whether each run's session is saved with its card. */
   saveKeepSessions: (keepSessions: boolean) =>
-    request<{ title: string; notifications: NotificationSettings; keepSessions: boolean }>(`${base}/settings`, {
+    request<BoardSettings>(`${base}/settings`, {
       method: 'PATCH',
       body: JSON.stringify({ keepSessions }),
     }),
+
+  /** Whether Claude answers chat messages directly. */
+  saveChatReplies: (chatReplies: boolean) =>
+    request<BoardSettings>(`${base}/settings`, { method: 'PATCH', body: JSON.stringify({ chatReplies }) }),
+
+  /** Take up a chat offer: the card goes to Plan or Implement. */
+  startFromChat: (id: string, mode: Mode) =>
+    request<Task>(`${base}/tasks/${id}/chat/start`, { method: 'POST', body: JSON.stringify({ mode }) }),
+
+  stopChat: (id: string) => request<{ stopped: boolean }>(`${base}/tasks/${id}/chat/stop`, { method: 'POST' }),
+
+  retryChat: (id: string) => request<{ asked: boolean }>(`${base}/tasks/${id}/chat/retry`, { method: 'POST' }),
+
+  /** The chat about the whole board. */
+  sayToBoard: (text: string) =>
+    request<BoardMessage>(`${base}/chat/messages`, { method: 'POST', body: JSON.stringify({ text }) }),
+  stopBoardChat: () => request<{ stopped: boolean }>(`${base}/chat/stop`, { method: 'POST' }),
+  retryBoardChat: () => request<{ asked: boolean }>(`${base}/chat/retry`, { method: 'POST' }),
+  clearBoardChat: () => request<{ cleared: boolean }>(`${base}/chat`, { method: 'DELETE' }),
+  /** Create a card Claude suggested there. */
+  createFromBoardChat: (message: string, index: number) =>
+    request<Task>(`${base}/chat/cards`, { method: 'POST', body: JSON.stringify({ message, index }) }),
 
   /** Remove a card's sessions, history and saved copies. */
   clearSession: (id: string) => request<Task>(`${base}/tasks/${id}/session`, { method: 'DELETE' }),

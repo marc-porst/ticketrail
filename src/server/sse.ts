@@ -42,6 +42,16 @@ export class SseHub {
     for (const client of this.clients.get(projectId) ?? []) this.send(client, 'workers', presence);
   }
 
+  /** A chat answer started, moved on, ended or failed. */
+  broadcastChat(projectId: string, states: unknown): void {
+    for (const client of this.clients.get(projectId) ?? []) this.send(client, 'chat', states);
+  }
+
+  /** The conversation about the whole board changed. */
+  broadcastBoardChat(projectId: string, messages: unknown): void {
+    for (const client of this.clients.get(projectId) ?? []) this.send(client, 'board-chat', messages);
+  }
+
   /** Whether anyone is watching this project, so watchers start only when needed. */
   watching(projectId: string): boolean {
     return (this.clients.get(projectId)?.size ?? 0) > 0;

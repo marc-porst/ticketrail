@@ -1,14 +1,13 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { Store } from '../core/store.ts';
 import type { Task } from '../core/task.ts';
 import { folderWorkerName, mayClaim, type Folder } from '../core/folder.ts';
 import { findTranscript } from '../core/model.ts';
 import { cliCommand } from '../core/board-init.ts';
-import { envVar } from '../core/paths.ts';
+import { findClaude, lastLine, NO_CLAUDE } from './claude.ts';
 import type { FolderSessionState } from '../core/presence.ts';
 
 export type { FolderSessionState };
@@ -63,27 +62,6 @@ interface Run {
   startedAt: string;
   stderr: string;
   stopped: boolean;
-}
-
-/** Where the claude binary is: an explicit setting, then PATH, then the installer's default. */
-export function findClaude(explicit?: string): string | null {
-  // a binary named on purpose is the answer, found or not: never fall back to another claude
-  const named = explicit ?? envVar('CLAUDE_BIN');
-  if (named) return fs.existsSync(named) ? named : null;
-  const names = process.platform === 'win32' ? ['claude.exe', 'claude.cmd', 'claude'] : ['claude'];
-  const dirs = [...(process.env.PATH ?? '').split(path.delimiter), path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.claude', 'local')];
-  for (const dir of dirs) {
-    if (!dir) continue;
-    for (const name of names) {
-      const file = path.join(dir, name);
-      try {
-        if (fs.statSync(file).isFile()) return file;
-      } catch {
-        /* not here */
-      }
-    }
-  }
-  return null;
 }
 
 /** The instructions a folder session starts with on every run. */
@@ -197,7 +175,7 @@ export class FolderRunner {
   private launch(folder: Folder): void {
     const claude = findClaude(this.options.claudeBin);
     if (!claude) {
-      this.fault(folder.id, 'Claude Code was not found. Install it, or set TICKETRAIL_CLAUDE_BIN to the claude binary.');
+      this.fault(folder.id, NO_CLAUDE);
       return;
     }
     // resume the folder's conversation while Claude Code still has it; otherwise start a new one
@@ -373,9 +351,4 @@ export class FolderRunner {
       /* a listener's problem is not the runner's */
     }
   }
-}
-
-function lastLine(text: string): string | null {
-  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  return lines.length ? lines[lines.length - 1].slice(0, 400) : null;
 }

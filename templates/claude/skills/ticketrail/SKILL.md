@@ -225,7 +225,10 @@ a screenshot of the feature you built, a failing test log:
 4. **Never leave a card in In Progress.** Every claim ends in `plan`, `done`, or `fail`.
 5. **Check for cancellation** on long cards. If `check` says `cancelled`, the user dragged
    the card away — stop, and leave it where they put it.
-6. **Read the chat first.** `task.messages` may hold notes the user left before queueing.
+6. **Read the chat first.** `task.messages` may hold notes the user left before queueing, and a
+   conversation with the board's own chat Claude (its answers are marked `chat: true`; it can only
+   read code). What was agreed there is part of the brief, and newer user messages win over an
+   older plan or description. `guidance` says when there are some.
 7. **Open the attachments.** Never plan or build from the description alone when the card
    carries files.
 8. **Read the related cards.** When `next` returns `relatedCards`, their plan and result are
