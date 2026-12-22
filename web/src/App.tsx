@@ -17,6 +17,7 @@ import { BoardChat, BoardChatButton } from './components/BoardChat.tsx';
 import { apiFor } from './lib/api.ts';
 import { useBoard } from './lib/useBoard.ts';
 import { useBoardChat } from './lib/useBoardChat.ts';
+import { useHoldAnywhere } from './lib/useSpeech.ts';
 import { nobodyToWork } from './lib/workers.ts';
 import { useProjects, useSelectedProject } from './lib/useProjects.ts';
 import { ProjectPicker } from './components/ProjectPicker.tsx';
@@ -218,6 +219,8 @@ export default function App() {
   const boardChatState = snapshot?.chat?.find((c) => c.task === 'board') ?? null;
   // only where Claude would answer: it runs on the machine serving the board, and can be turned off
   const boardChatHere = chatReplies && snapshot?.chatLocal === true && Array.isArray(snapshot.boardChat);
+  // an open card has its own chat for this
+  useHoldAnywhere(boardChatHere && !open ? `board:${selected}` : null, () => boardChat.open || boardChat.setOpen(true));
 
   // A browser will not play a sound before the page has been interacted with.
   useEffect(() => {
@@ -708,6 +711,7 @@ export default function App() {
       {boardChatHere && boardChat.open && api && (
         <BoardChat
           key={selected}
+          space={selected!}
           messages={snapshot.boardChat ?? []}
           state={boardChatState}
           tasks={snapshot.tasks}

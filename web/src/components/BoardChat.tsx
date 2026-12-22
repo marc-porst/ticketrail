@@ -33,6 +33,7 @@ export function BoardChatButton({ unread, busy, onClick }: { unread: boolean; bu
 
 /** The conversation about the whole board, in a window over the lanes. */
 export function BoardChat({
+  space,
   messages,
   state,
   tasks,
@@ -49,6 +50,8 @@ export function BoardChat({
   onClose,
   focus = false,
 }: {
+  /** The id of the project this board belongs to. */
+  space: string;
   messages: BoardMessage[];
   state: ChatState | null;
   tasks: Task[];
@@ -173,7 +176,14 @@ export function BoardChat({
       </div>
 
       <div className="shrink-0 border-t border-[var(--color-line)] p-3">
-        <ChatComposer draft={draft} onDraft={onDraft} onSend={onSend} placeholder="Ask about the board…" focus={focus} />
+        <ChatComposer
+          chat={`board:${space}`}
+          draft={draft}
+          onDraft={onDraft}
+          onSend={onSend}
+          placeholder="Ask about the board…"
+          focus={focus}
+        />
       </div>
     </FloatingWindow>
   );

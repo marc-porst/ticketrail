@@ -25,7 +25,7 @@ function show(messages: BoardMessage[]) {
     onClose: vi.fn(),
   };
   const task = normalizeTask({ id: 't9', number: 9, title: 'Dark mode' }, 't9');
-  render(<BoardChat messages={messages} state={null} tasks={[task]} folders={[]} draft="What is open?" {...on} />);
+  render(<BoardChat space="p1" messages={messages} state={null} tasks={[task]} folders={[]} draft="What is open?" {...on} />);
   return on;
 }
 

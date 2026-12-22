@@ -37,7 +37,7 @@ export const SPEECH_LANGUAGES = [
 export interface SpeechSettings {
   /** One of SPEECH_LANGUAGES; empty for the browser's language. */
   language: string;
-  /** Send the message once the user stops talking. */
+  /** Send the message once the user stops talking, in chats without a choice of their own. */
   autoSend: boolean;
 }
 
@@ -49,10 +49,10 @@ export function speechSettings(): SpeechSettings {
     const stored = localStorage.getItem(LANGUAGE) ?? '';
     return {
       language: SPEECH_LANGUAGES.some((l) => l.id === stored) ? stored : '',
-      autoSend: localStorage.getItem(AUTO_SEND) === 'on',
+      autoSend: localStorage.getItem(AUTO_SEND) !== 'off',
     };
   } catch {
-    return { language: '', autoSend: false };
+    return { language: '', autoSend: true };
   }
 }
 
@@ -60,11 +60,44 @@ export function saveSpeechSettings({ language, autoSend }: SpeechSettings): void
   try {
     if (language) localStorage.setItem(LANGUAGE, language);
     else localStorage.removeItem(LANGUAGE);
-    if (autoSend) localStorage.setItem(AUTO_SEND, 'on');
-    else localStorage.removeItem(AUTO_SEND);
+    localStorage.setItem(AUTO_SEND, autoSend ? 'on' : 'off');
   } catch {
     /* storage blocked: the defaults apply */
   }
+  changed();
+}
+
+const watchers = new Set<() => void>();
+const changed = () => watchers.forEach((tell) => tell());
+
+/** For useSyncExternalStore: a change here, in Settings or in another tab. */
+export function watchSpeech(tell: () => void): () => void {
+  watchers.add(tell);
+  window.addEventListener('storage', tell);
+  return () => {
+    watchers.delete(tell);
+    window.removeEventListener('storage', tell);
+  };
+}
+
+/** Whether this chat sends what was spoken by itself: its own choice, or else the one in Settings. */
+export function chatAutoSend(chat: string): boolean {
+  try {
+    const own = localStorage.getItem(`${AUTO_SEND}:${chat}`);
+    if (own) return own === 'on';
+  } catch {
+    /* storage blocked: the default applies */
+  }
+  return speechSettings().autoSend;
+}
+
+export function saveChatAutoSend(chat: string, on: boolean): void {
+  try {
+    localStorage.setItem(`${AUTO_SEND}:${chat}`, on ? 'on' : 'off');
+  } catch {
+    /* storage blocked: it stays as it is */
+  }
+  changed();
 }
 
 /** "German" for "de-DE". */
@@ -81,6 +114,8 @@ export function languageName(code: string): string {
 export const INSECURE =
   'Browsers only allow the microphone on localhost or over HTTPS. Open the board at http://localhost on the machine that serves it.';
 
+export const NOT_READY = 'The microphone was not ready yet. Allow it if your browser asks, then hold the space bar again.';
+
 /** What to tell the user about an error; null for one that needs no words. */
 export function speechProblem(error: string): string | null {
   switch (error) {
@@ -93,7 +128,7 @@ export function speechProblem(error: string): string | null {
     case 'audio-capture':
       return 'No microphone was found.';
     case 'no-speech':
-      return 'Nothing was heard. Click the microphone to try again.';
+      return 'Nothing was heard. Please try again.';
     case 'network':
       return "The browser's speech service could not be reached. Check the internet connection; some browsers have no such service.";
     case 'language-not-supported':

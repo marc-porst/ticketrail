@@ -9,6 +9,7 @@ import { lazyView } from '../lib/lazyView.tsx';
 import type { ActionClick } from '../lib/api.ts';
 import { useChatScroll } from '../lib/useChatScroll.ts';
 import { useSideChat } from '../lib/useSideChat.ts';
+import { useHoldAnywhere } from '../lib/useSpeech.ts';
 import { ACCENT, FOLDER_TONE, clockTime, cx, labelTone, relativeTime } from '../lib/ui.ts';
 import { hasPrintableContent, openPrintView } from '../lib/print.tsx';
 import {
@@ -137,6 +138,14 @@ export function CardDetail({
   const side = useSideChat(!embedded);
   /** Reading a plan or a result: the chat comes along, to react to it right there. */
   const reading = (tab === 'plan' && Boolean(task.plan)) || (tab === 'result' && Boolean(task.result));
+  useHoldAnywhere(
+    embedded ? null : task.id,
+    () => {
+      if (!reading) setTab('chat');
+      else if (!side.open) side.setOpen(true);
+    },
+    true,
+  );
   const chatTitle = <ChatTitle count={task.messages.length} onHide={() => side.setOpen(false)} />;
   const chatButton = reading && !side.open && (
     <ChatButton
@@ -944,6 +953,8 @@ function EditableMarkdown({
       <div className="flex h-full flex-col p-5">
         <textarea
           autoFocus
+          // opening the chat by key would leave this tab and lose what is written here
+          data-unsaved
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -1202,6 +1213,7 @@ function Conversation({
           </p>
         )}
         <ChatComposer
+          chat={task.id}
           draft={draft}
           onDraft={setDraft}
           onSend={(text) => onReply(text)}
