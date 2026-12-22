@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { INSECURE, languageName, recognitionClass, saveSpeechSettings, SPEECH_LANGUAGES, speechSettings } from '../lib/speech.ts';
 import { cx } from '../lib/ui.ts';
 import { notificationPermission, requestNotificationPermission, type Permission } from '../lib/notify.ts';
 import type { NotificationSettings } from '../lib/types.ts';
@@ -67,7 +68,7 @@ export function Settings({
       </button>
 
       {open && (
-        <div className="absolute top-full right-0 z-50 mt-1.5 w-[300px] overflow-hidden rounded-xl border border-white/[0.08] bg-[var(--color-surface-2)] pk-panel">
+        <div className="absolute top-full right-0 z-50 mt-1.5 max-h-[calc(100dvh-4.5rem)] w-[300px] overflow-x-hidden overflow-y-auto rounded-xl border border-white/[0.08] bg-[var(--color-surface-2)] pk-panel">
           <p className="border-b border-[var(--color-line)] px-3 py-2 text-[10.5px] font-semibold tracking-wide text-zinc-500 uppercase">
             Alerts
           </p>
@@ -171,6 +172,8 @@ export function Settings({
             </>
           )}
 
+          <VoiceSettings />
+
           <p className="border-t border-[var(--color-line)] px-3 py-2 text-[10.5px] leading-relaxed text-zinc-600">
             Alerts, sessions and chat are saved in <code className="rounded bg-black/40 px-1 text-zinc-500">.ticketrail/config.json</code>, so they
             apply to this board everywhere.
@@ -178,6 +181,57 @@ export function Settings({
         </div>
       )}
     </div>
+  );
+}
+
+/** Speaking into the chats. Kept in this browser, not in config.json. */
+function VoiceSettings() {
+  const [voice, setVoice] = useState(speechSettings);
+  const save = (changes: Partial<typeof voice>) => {
+    const next = { ...voice, ...changes };
+    setVoice(next);
+    saveSpeechSettings(next);
+  };
+  return (
+    <>
+      <p className="border-t border-b border-[var(--color-line)] px-3 py-2 text-[10.5px] font-semibold tracking-wide text-zinc-500 uppercase">
+        Voice
+      </p>
+      {recognitionClass() ? (
+        <div className="p-1.5">
+          <label className="flex items-center justify-between gap-3 px-2 py-2 text-[12.5px] text-zinc-200">
+            Language
+            <select
+              value={voice.language}
+              onChange={(e) => save({ language: e.target.value })}
+              className="min-w-0 rounded-md border border-zinc-700 bg-[var(--color-surface-3)] px-2 py-1 text-[12px] text-zinc-200 outline-none focus:border-sky-500"
+            >
+              <option value="">Browser ({languageName(navigator.language || 'en-US')})</option>
+              {SPEECH_LANGUAGES.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Toggle
+            label="Send when I stop talking"
+            hint="After two seconds of silence, or when you click the microphone again. Esc stops without sending"
+            checked={voice.autoSend}
+            onChange={(autoSend) => save({ autoSend })}
+          />
+          <p className="px-2 py-1.5 text-[10.5px] leading-snug text-zinc-500">
+            For the microphone in the chats. Your browser may send what you say to its maker's speech service (Chrome: Google).
+            Ticketrail keeps no audio. This browser only.
+          </p>
+          {window.isSecureContext === false && <p className="px-2 pb-1.5 text-[10.5px] leading-snug text-amber-300/80">{INSECURE}</p>}
+        </div>
+      ) : (
+        <p className="px-3 py-2.5 text-[11px] leading-relaxed text-zinc-500">
+          This browser has no speech recognition, so the chats show no microphone. Chrome, Edge and Safari have it.
+        </p>
+      )}
+    </>
   );
 }
 

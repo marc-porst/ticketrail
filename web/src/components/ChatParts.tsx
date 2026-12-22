@@ -1,6 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { languageName } from '../lib/speech.ts';
 import { cx } from '../lib/ui.ts';
-import type { ChatState } from '../lib/types.ts';
+import { useSpeech, type Speech } from '../lib/useSpeech.ts';
+import type { ActionClick } from '../lib/api.ts';
+import { canUndo, undoProblem, type ChatAction, type ChatState, type Folder, type Task } from '../lib/types.ts';
 
 /** What a card's chat and the board's chat share. */
 
@@ -50,7 +53,108 @@ export function ChatStatus({ state, onStop, onRetry }: { state: ChatState | null
   );
 }
 
-/** The box to write in. Enter sends, Shift+Enter starts a new line. */
+const ACTION_BUTTON = 'rounded-md border px-2 py-1 text-[11.5px] font-medium transition disabled:opacity-50';
+
+/** What an answer did to the board, or wants confirmed, each with its button. */
+export function ChatActions({
+  actions,
+  tasks,
+  folders,
+  here,
+  onAct,
+  onOpenCard,
+}: {
+  actions: ChatAction[];
+  tasks: Task[];
+  folders: Folder[];
+  /** The card this chat is on: it needs no link to itself. */
+  here?: string;
+  onAct: (action: string, what: ActionClick) => Promise<unknown>;
+  onOpenCard: (id: string) => void;
+}) {
+  return (
+    <ul className="mt-2.5 space-y-1.5" aria-label="What happened on the board">
+      {actions.map((action) => (
+        <ActionRow
+          key={action.id}
+          action={action}
+          problem={canUndo(action) ? undoProblem(action, tasks, folders) : null}
+          linked={action.card !== here && tasks.some((t) => t.id === action.card) ? action.card : undefined}
+          onAct={(what) => onAct(action.id, what)}
+          onOpenCard={onOpenCard}
+        />
+      ))}
+    </ul>
+  );
+}
+
+function ActionRow({
+  action,
+  problem,
+  linked,
+  onAct,
+  onOpenCard,
+}: {
+  action: ChatAction;
+  /** Why it cannot be undone any more. */
+  problem: string | null;
+  linked?: string;
+  onAct: (what: ActionClick) => Promise<unknown>;
+  onOpenCard: (id: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const { state, text } = action;
+  const act = (what: ActionClick) => {
+    setBusy(true);
+    void onAct(what).finally(() => setBusy(false));
+  };
+  const failed = state === 'failed' || state === 'running';
+  return (
+    <li
+      className={cx(
+        'rounded-lg border px-2.5 py-2 text-[12px]',
+        failed ? 'border-red-500/30 bg-red-500/10 text-red-200' : state === 'confirm' ? 'border-amber-500/40 bg-amber-500/10 text-amber-100' : 'border-white/10 bg-black/20 text-zinc-300',
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <span className={cx('min-w-0 flex-1 break-words', state === 'confirm' ? 'basis-full' : 'basis-40', (state === 'undone' || state === 'kept') && 'text-zinc-500')}>
+          {state === 'done' && <span aria-hidden="true" className="text-emerald-300">✓ </span>}
+          {state === 'failed' && 'Not done: '}
+          <span className={cx(state === 'undone' && 'line-through')}>{text}</span>
+          {state === 'confirm' && '?'}
+          {state === 'undone' && ' · Undone'}
+          {state === 'kept' && ' · Kept'}
+        </span>
+        {linked && state !== 'undone' && (
+          <button type="button" onClick={() => onOpenCard(linked)} className={cx(ACTION_BUTTON, 'border-sky-400/35 text-sky-200 hover:border-sky-400/70 hover:bg-sky-500/20')}>
+            Open
+          </button>
+        )}
+        {state === 'confirm' && (
+          <>
+            <button type="button" disabled={busy} onClick={() => act('confirm')} className={cx(ACTION_BUTTON, 'border-red-500/40 text-red-300 hover:bg-red-500/10')}>
+              Delete it
+            </button>
+            <button type="button" disabled={busy} onClick={() => act('keep')} className={cx(ACTION_BUTTON, 'border-zinc-700 text-zinc-300 hover:bg-white/5')}>
+              Keep it
+            </button>
+          </>
+        )}
+        {canUndo(action) && !problem && (
+          <button type="button" disabled={busy} onClick={() => act('undo')} className={cx(ACTION_BUTTON, 'border-zinc-700 text-zinc-300 hover:bg-white/5')}>
+            Undo
+          </button>
+        )}
+      </div>
+      {state === 'failed' && action.reason && <p className="mt-1 text-red-200/80">{action.reason}</p>}
+      {state === 'running' && <p className="mt-1 text-red-200/80">Not finished. If this stays, look at the board before you ask again.</p>}
+      {state === 'confirm' && <p className="mt-1 text-amber-100/70">This can't be undone.</p>}
+      {problem && <p className="mt-1 text-[11.5px] text-zinc-500">Can't be undone: {problem}.</p>}
+    </li>
+  );
+}
+
+/** The box to write or speak in. Enter sends, Shift+Enter starts a new line. */
 export function ChatComposer({
   draft,
   onDraft,
@@ -70,35 +174,94 @@ export function ChatComposer({
   useEffect(() => {
     if (focus) box.current?.focus();
   }, [focus]);
-  const send = () => {
-    const text = draft.trim();
+  const submit = (written: string) => {
+    const text = written.trim();
     if (!text) return;
     onDraft('');
     onSend(text);
   };
+  const speech = useSpeech(draft, onDraft, submit);
+  const send = () => {
+    // or the last words would land in the emptied box
+    speech.cancel();
+    submit(draft);
+  };
+  const on = speech.status !== 'off';
+  useEffect(() => {
+    if (on && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [on, draft]);
   return (
-    <div className="flex items-end gap-2">
-      <textarea
-        ref={box}
-        rows={2}
-        value={draft}
-        placeholder={placeholder}
-        onChange={(e) => onDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            send();
-          }
-        }}
-        className="flex-1 resize-none rounded-lg border border-zinc-700 bg-[var(--color-surface-2)] px-3 py-2 text-[13px] text-zinc-100 outline-none focus:border-sky-500 placeholder:text-zinc-600"
-      />
-      <button
-        onClick={send}
-        disabled={!draft.trim()}
-        className="rounded-lg bg-sky-500 px-3 py-2 text-[12px] font-medium text-sky-950 transition hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-600"
-      >
-        Send
-      </button>
-    </div>
+    <>
+      <div className="flex items-end gap-2">
+        <textarea
+          ref={box}
+          rows={2}
+          value={draft}
+          placeholder={placeholder}
+          onChange={(e) => {
+            // typing takes over: spoken words must not overwrite it
+            speech.cancel();
+            onDraft(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              send();
+            }
+          }}
+          className={cx(
+            'min-w-0 flex-1 resize-none rounded-lg border bg-[var(--color-surface-2)] px-3 py-2 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600',
+            on ? 'border-red-400/60' : 'border-zinc-700 focus:border-sky-500',
+          )}
+        />
+        {speech.supported && (
+          <MicButton
+            speech={speech}
+            onStop={() => {
+              speech.finish();
+              // the next key is most likely Enter, to send it
+              box.current?.focus();
+            }}
+          />
+        )}
+        <button
+          onClick={send}
+          disabled={!draft.trim()}
+          className="rounded-lg bg-sky-500 px-3 py-2 text-[12px] font-medium text-sky-950 transition hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-600"
+        >
+          Send
+        </button>
+      </div>
+      <p role="status" className={cx('text-[11.5px]', (on || speech.problem) && 'mt-1.5', speech.problem ? 'text-amber-300' : 'text-zinc-400')}>
+        {speech.problem ??
+          (speech.status === 'starting'
+            ? 'Starting the microphone. Allow it if your browser asks.'
+            : on && `Listening for ${languageName(speech.language)}. Esc stops.`)}
+      </p>
+    </>
+  );
+}
+
+function MicButton({ speech, onStop }: { speech: Speech; onStop: () => void }) {
+  const on = speech.status !== 'off';
+  const label = on ? 'Stop listening' : 'Speak your message';
+  return (
+    <button
+      type="button"
+      onClick={on ? onStop : speech.start}
+      aria-label={label}
+      title={label}
+      className={cx(
+        'rounded-lg border p-2 transition',
+        on
+          ? 'border-red-400/60 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+          : 'border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-zinc-100',
+      )}
+    >
+      <svg viewBox="0 0 16 16" className={cx('size-4', on && 'pk-live')} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <rect x="5.75" y="1.5" width="4.5" height="8" rx="2.25" fill={on ? 'currentColor' : 'none'} />
+        <path d="M3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2.25" />
+      </svg>
+    </button>
   );
 }

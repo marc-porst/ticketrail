@@ -1,11 +1,12 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from './Markdown.tsx';
-import { ChatComposer, ChatStatus, chatButtonTone, SpeechBubble } from './ChatParts.tsx';
+import { ChatActions, ChatComposer, ChatStatus, chatButtonTone, SpeechBubble } from './ChatParts.tsx';
 import { Attachments } from './Attachments.tsx';
 import { RelatedCards } from './RelatedCards.tsx';
 import { QuestionOptions } from './QuestionOptions.tsx';
 import { OWN_SESSION_HINT } from './FoldersModal.tsx';
 import { lazyView } from '../lib/lazyView.tsx';
+import type { ActionClick } from '../lib/api.ts';
 import { useChatScroll } from '../lib/useChatScroll.ts';
 import { useSideChat } from '../lib/useSideChat.ts';
 import { ACCENT, FOLDER_TONE, clockTime, cx, labelTone, relativeTime } from '../lib/ui.ts';
@@ -132,7 +133,7 @@ export function CardDetail({
 
   // one draft for every place the chat shows up, so switching tabs never loses it
   const [draft, setDraft] = useState('');
-  const conversation = <Conversation task={task} onReply={onReply} chat={chat} draft={draft} onDraft={setDraft} />;
+  const conversation = <Conversation task={task} folders={folders} onReply={onReply} chat={chat} draft={draft} onDraft={setDraft} />;
   const side = useSideChat(!embedded);
   /** Reading a plan or a result: the chat comes along, to react to it right there. */
   const reading = (tab === 'plan' && Boolean(task.plan)) || (tab === 'result' && Boolean(task.result));
@@ -1050,6 +1051,8 @@ export interface ChatControls {
   /** The card is queued but no worker is around to take it. */
   unattended: boolean;
   onStart: (mode: Mode) => void;
+  /** A button under something an answer did to the card. */
+  onAct: (messageId: string, action: string, what: ActionClick) => Promise<unknown>;
   onStop: () => void;
   onRetry: () => void;
 }
@@ -1091,12 +1094,14 @@ function OfferButtons({ task, message, onStart }: { task: Task; message: Message
 
 function Conversation({
   task,
+  folders,
   onReply,
   chat,
   draft,
   onDraft: setDraft,
 }: {
   task: Task;
+  folders: Folder[];
   onReply: ReplyFn;
   chat?: ChatControls;
   draft: string;
@@ -1114,7 +1119,7 @@ function Conversation({
         {!task.messages.length && (
           <p className="text-sm text-zinc-600 italic">
             {direct
-              ? 'Ask anything about this card. Claude answers right here, can look at the code, and offers to plan or build it when there is something to do.'
+              ? 'Ask anything about this card. Claude answers right here, can look at the code, and offers to plan or build it when there is something to do. It can also move, file, rename or delete the card when you say so.'
               : 'When Claude needs a decision it asks here and the card moves to User Input. You can also leave a note at any time — Claude reads the thread before picking the card up.'}
           </p>
         )}
@@ -1147,6 +1152,16 @@ function Conversation({
               </p>
               {message.chat ? <Markdown>{message.text}</Markdown> : <div className="whitespace-pre-wrap">{message.text}</div>}
               {message.offer && chat && <OfferButtons task={task} message={message} onStart={chat.onStart} />}
+              {message.actions && chat && (
+                <ChatActions
+                  actions={message.actions}
+                  tasks={[task]}
+                  folders={folders}
+                  here={task.id}
+                  onAct={(action, what) => chat.onAct(message.id, action, what)}
+                  onOpenCard={() => {}}
+                />
+              )}
               {message.withdrawn && <p className="mt-1.5 text-[11.5px] text-zinc-500 italic">{message.withdrawn}</p>}
               {message.options && message.options.length > 0 && (
                 <div className="mt-2.5">

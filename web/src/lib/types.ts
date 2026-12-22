@@ -43,6 +43,8 @@ export {
 export { modelLabel } from '../../../src/core/model.ts';
 
 export type { FolderSessionState, WaitingWorker, WorkerPresence } from '../../../src/core/presence.ts';
+export type { ChatAction } from '../../../src/core/chat-action.ts';
+export { canUndo, undoProblem } from '../../../src/core/chat-action.ts';
 export type { BoardMessage, CardIdea } from '../../../src/core/board-chat.ts';
 export type { ChatState } from '../../../src/server/chat-runner.ts';
 export type { Skill, SkillSummary } from '../../../src/core/skills.ts';

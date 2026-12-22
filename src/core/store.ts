@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathsFor, type Paths } from './paths.ts';
+import { undoProblem, type CardChange, type ChatAction } from './chat-action.ts';
 import { withLock } from './lock.ts';
 import { orderBetween, orderFirst, orderLast } from './order.ts';
 import { displayName, safeExtension } from './files.ts';
@@ -27,6 +28,7 @@ import {
   MAX_SESSION_HISTORY,
   RUN_ID,
   QUEUE_COLUMNS,
+  isColumn,
   isReadOnlyType,
   makeId,
   normalizeLabels,
@@ -34,6 +36,7 @@ import {
   isWorkerName,
   normalizeOptions,
   normalizeTask,
+  needsUser,
   now,
   openInGroup,
   openOffer,
@@ -463,6 +466,8 @@ export class Store {
     folder?: string | null;
     agent?: string | null;
     worker?: string | null;
+    /** The first line of its activity. */
+    note?: string;
   }): Task {
     return withLock(this.paths.boardLock, () => {
       const folder = input.folder ? this.requireFolder(input.folder).id : null;
@@ -497,7 +502,7 @@ export class Store {
         resultHistory: [],
         labels: normalizeLabels(input.labels),
         attachments: [],
-        activity: [],
+        activity: input.note ? [{ at: timestamp, kind: 'info', text: input.note }] : [],
         messages: [],
         chatSession: null,
         waiting: null,
@@ -634,14 +639,14 @@ export class Store {
     });
   }
 
-  private refile(task: Task, folderId: string | null): void {
+  private refile(task: Task, folderId: string | null, from = ''): void {
     const next = folderId ? this.requireFolder(folderId) : null;
     if ((next?.id ?? null) === task.folder) return;
     task.folder = next?.id ?? null;
     task.activity.push({
       at: now(),
       kind: 'info',
-      text: next ? `Moved to folder ${next.name}.` : 'Removed from its folder.',
+      text: next ? `Moved to folder ${next.name}${from}.` : `Removed from its folder${from}.`,
     });
   }
 
@@ -864,7 +869,7 @@ export class Store {
    */
   chatReply(
     id: string,
-    reply: { text: string; offer?: boolean; start?: Mode | null; session?: ChatSession | null },
+    reply: { text: string; offer?: boolean; start?: Mode | null; session?: ChatSession | null; actions?: ChatAction[] },
   ): Task {
     return this.update(id, (t) => {
       const offered = openOffer(t);
@@ -878,6 +883,7 @@ export class Store {
         chat: true,
         // a question card is answered right here, so there is nothing to start
         ...(wants && !start && t.type !== 'question' && t.column !== 'in-progress' ? { offer: true as const } : {}),
+        ...(reply.actions?.length ? { actions: reply.actions } : {}),
       });
       if (reply.session !== undefined) t.chatSession = reply.session;
       if (start) this.takeOffer(t, offered!, start);
@@ -905,6 +911,53 @@ export class Store {
   private takeOffer(t: Task, offered: Message, mode: Mode): void {
     offered.offerTaken = mode;
     if (t.column !== mode) this.relocate(t, mode, null, `Moved to ${COLUMN_LABELS[mode]} from the chat.`);
+  }
+
+  /**
+   * Change a card because the user told a chat to. Returns how the changed
+   * parts were, for `undoFromChat`.
+   */
+  changeFromChat(id: string, changes: CardChange): NonNullable<ChatAction['before']> {
+    const before: NonNullable<ChatAction['before']> = {};
+    this.update(id, (t) => {
+      if (changes.column !== undefined) {
+        const problem = t.column === 'in-progress' || needsUser(t) ? this.offerProblem(t, 'plan') : null;
+        if (problem) throw refuse(409, `${problem}.`);
+        Object.assign(before, { column: t.column, order: t.order, finishedAt: t.finishedAt });
+        this.relocate(t, changes.column, null, `Moved to ${COLUMN_LABELS[changes.column]} from the chat.`);
+      }
+      if (changes.folder !== undefined) {
+        before.folder = t.folder;
+        this.refile(t, changes.folder, ' from the chat');
+      }
+      for (const key of ['title', 'description'] as const) {
+        const value = changes[key];
+        if (value === undefined) continue;
+        before[key] = t[key];
+        t[key] = value;
+        t.activity.push({ at: now(), kind: 'info', text: `Changed the ${key} from the chat.` });
+      }
+    });
+    return before;
+  }
+
+  /** Put back what `changeFromChat` changed, unless the card has moved on since. */
+  undoFromChat(id: string, action: ChatAction): Task {
+    return this.update(id, (t) => {
+      const problem = undoProblem(action, [t], []);
+      if (problem) throw refuse(409, `This can't be undone any more: ${problem}.`);
+      const { column, order, finishedAt, folder, title, description } = action.before ?? {};
+      if (isColumn(column)) {
+        this.relocate(t, column, null, `Moved back to ${COLUMN_LABELS[column]} (undone in the chat).`);
+        if (order) t.order = order;
+        t.finishedAt = finishedAt ?? null;
+      }
+      // a folder deleted meanwhile cannot be put back
+      if (folder !== undefined) this.refile(t, this.folders().some((f) => f.id === folder) ? folder : null, ' (undone in the chat)');
+      if (title !== undefined) t.title = title;
+      if (description !== undefined) t.description = description;
+      if (title !== undefined || description !== undefined) t.activity.push({ at: now(), kind: 'info', text: 'Text changed back (undone in the chat).' });
+    });
   }
 
   /** Forget the chat's Claude session, so its next answer starts from the card and the thread. */
