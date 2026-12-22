@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BoardChat } from '../web/src/components/BoardChat.tsx';
+import { normalizeFolders } from '../src/core/folder.ts';
 import { normalizeTask } from '../src/core/task.ts';
 import type { BoardMessage } from '../src/core/board-chat.ts';
 
@@ -12,7 +13,7 @@ afterEach(cleanup);
 const at = '2026-12-22T10:00:00.000Z';
 const idea = { title: 'Dark mode', description: 'Add it', type: 'feature' as const, created: null as string | null };
 
-function show(messages: BoardMessage[]) {
+function show(messages: BoardMessage[], card: object = {}) {
   const on = {
     onDraft: vi.fn(),
     onSend: vi.fn(),
@@ -24,8 +25,8 @@ function show(messages: BoardMessage[]) {
     onClear: vi.fn(),
     onClose: vi.fn(),
   };
-  const task = normalizeTask({ id: 't9', number: 9, title: 'Dark mode' }, 't9');
-  render(<BoardChat space="p1" messages={messages} state={null} tasks={[task]} folders={[]} draft="What is open?" {...on} />);
+  const task = normalizeTask({ id: 't9', number: 9, title: 'Dark mode', ...card }, 't9');
+  render(<BoardChat space="p1" messages={messages} state={null} tasks={[task]} folders={normalizeFolders({ folders: [{ id: 'd1', name: 'Old', ownSession: true }, { id: 'd2', name: 'Eins' }] })} draft="What is open?" {...on} />);
   return on;
 }
 
@@ -69,6 +70,23 @@ describe('board chat window', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete it' }));
     expect(on.onAct).toHaveBeenCalledWith('m1', 'a3', 'confirm');
     await waitFor(() => expect((screen.getByRole('button', { name: 'Keep it' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('says what deleting a folder leaves behind, and undoes a rename', () => {
+    const on = show([
+      {
+        id: 'm1', at, role: 'claude', text: 'On it.',
+        actions: [
+          { id: 'a1', at, state: 'confirm', text: 'Delete folder Old', folder: 'd1' },
+          { id: 'a2', at, state: 'done', text: 'Renamed folder 1 to Eins', folder: 'd2', renamed: { from: '1', to: 'Eins' } },
+          { id: 'a3', at, state: 'done', text: 'Renamed folder X to Y', folder: 'd3', renamed: { from: 'X', to: 'Y' } },
+        ],
+      },
+    ], { folder: 'd1', column: 'in-progress' });
+    expect(screen.getByText(/Its card stays on the board, in no folder\. Claude still finishes #9, then the folder's own session ends\. This can't be undone\./)).toBeTruthy();
+    expect(screen.getByText("Can't be undone: the folder is gone.")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(on.onAct).toHaveBeenCalledWith('m1', 'a2', 'undo');
   });
 
   it('asks before it deletes the conversation', () => {

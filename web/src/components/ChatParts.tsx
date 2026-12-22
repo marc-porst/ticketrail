@@ -79,6 +79,7 @@ export function ChatActions({
           key={action.id}
           action={action}
           problem={canUndo(action) ? undoProblem(action, tasks, folders) : null}
+          losing={action.state === 'confirm' && action.folder ? folderNote(action.folder, tasks, folders) : ''}
           linked={action.card !== here && tasks.some((t) => t.id === action.card) ? action.card : undefined}
           onAct={(what) => onAct(action.id, what)}
           onOpenCard={onOpenCard}
@@ -88,9 +89,19 @@ export function ChatActions({
   );
 }
 
+/** What deleting this folder means for its cards and its session. */
+function folderNote(id: string, tasks: Task[], folders: Folder[]): string {
+  const cards = tasks.filter((t) => t.folder === id);
+  const kept = cards.length === 0 ? 'It holds no cards.' : `Its ${cards.length === 1 ? 'card stays' : `${cards.length} cards stay`} on the board, in no folder.`;
+  if (!folders.some((f) => f.id === id && f.ownSession)) return `${kept} `;
+  const running = cards.find((t) => t.column === 'in-progress');
+  return `${kept} ${running ? `Claude still finishes #${running.number}, then the folder's own session ends.` : 'Its own session goes with it.'} `;
+}
+
 function ActionRow({
   action,
   problem,
+  losing,
   linked,
   onAct,
   onOpenCard,
@@ -98,6 +109,8 @@ function ActionRow({
   action: ChatAction;
   /** Why it cannot be undone any more. */
   problem: string | null;
+  /** What a delete takes along, and what not. */
+  losing: string;
   linked?: string;
   onAct: (what: ActionClick) => Promise<unknown>;
   onOpenCard: (id: string) => void;
@@ -148,7 +161,7 @@ function ActionRow({
       </div>
       {state === 'failed' && action.reason && <p className="mt-1 text-red-200/80">{action.reason}</p>}
       {state === 'running' && <p className="mt-1 text-red-200/80">Not finished. If this stays, look at the board before you ask again.</p>}
-      {state === 'confirm' && <p className="mt-1 text-amber-100/70">This can't be undone.</p>}
+      {state === 'confirm' && <p className="mt-1 text-amber-100/70">{losing}This can't be undone.</p>}
       {problem && <p className="mt-1 text-[11.5px] text-zinc-500">Can't be undone: {problem}.</p>}
     </li>
   );

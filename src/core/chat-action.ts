@@ -36,6 +36,10 @@ export interface ChatAction {
   after?: CardChange;
   /** A folder made by this action; undoing removes it again if it is empty. */
   newFolder?: string;
+  /** An existing folder this is about: to be deleted, or `renamed`. */
+  folder?: string;
+  /** For undo: what the folder was called, and what it was renamed to. */
+  renamed?: { from: string; to: string };
 }
 
 /** Most actions one answer may carry out. */
@@ -59,16 +63,28 @@ export function normalizeActions(raw: unknown): ChatAction[] {
       ...(object(a.before) ? { before: a.before } : {}),
       ...(object(a.after) ? { after: a.after } : {}),
       ...(typeof a.newFolder === 'string' ? { newFolder: a.newFolder } : {}),
+      ...(typeof a.folder === 'string' ? { folder: a.folder } : {}),
+      ...(typeof a.renamed?.from === 'string' && typeof a.renamed.to === 'string'
+        ? { renamed: { from: a.renamed.from, to: a.renamed.to } }
+        : {}),
     }));
 }
 
 /** Whether this is the kind of action that has an undo at all. */
 export function canUndo(action: ChatAction): boolean {
-  return action.state === 'done' && Boolean(action.created || action.after || action.newFolder);
+  return action.state === 'done' && Boolean(action.created || action.after || action.newFolder || action.renamed);
 }
 
 /** Why an action can no longer be undone, or null when it can. */
 export function undoProblem(action: ChatAction, tasks: readonly Task[], folders: readonly Folder[]): string | null {
+  if (action.renamed) {
+    const { from, to } = action.renamed;
+    const folder = folders.find((f) => f.id === action.folder);
+    if (!folder) return 'the folder is gone';
+    if (folder.name !== to) return 'the folder has been renamed since';
+    const taken = folders.some((f) => f !== folder && f.name.toLowerCase() === from.toLowerCase());
+    return taken ? `another folder is called ${from} now` : null;
+  }
   if (!action.card) {
     if (!folders.some((f) => f.id === action.newFolder)) return 'the folder is gone';
     return tasks.some((t) => t.folder === action.newFolder) ? 'the folder has cards in it' : null;
