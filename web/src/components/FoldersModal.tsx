@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FOLDER_TONE, cx } from '../lib/ui.ts';
 import { FolderIcon } from './FolderGroup.tsx';
+import { FolderRights } from './FolderRights.tsx';
 import {
   FOLDER_COLORS,
   MAX_FOLDER_NAME,
@@ -8,10 +9,11 @@ import {
   type FolderColor,
   type FolderPermissionMode,
   type FolderSessionState,
+  type RuleList,
   type Task,
 } from '../lib/types.ts';
 
-type FolderChanges = Partial<{
+export type FolderChanges = Partial<{
   name: string;
   color: FolderColor;
   before: string | null;
@@ -19,6 +21,8 @@ type FolderChanges = Partial<{
   ownSession: boolean;
   permissionMode: FolderPermissionMode;
   resetSession: boolean;
+  addRule: { list: RuleList; rule: string };
+  removeRule: { list: RuleList | 'session'; rule: string };
 }>;
 
 /**
@@ -77,7 +81,7 @@ export function FoldersModal({
     <div className="fixed inset-0 z-40 flex items-center justify-center p-6" role="dialog" aria-modal="true" aria-label="Folders">
       <div className="pk-scrim absolute inset-0" onClick={onClose} />
 
-      <div className="relative flex max-h-full w-full max-w-[480px] flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[var(--color-surface-1)] pk-panel">
+      <div className="relative flex max-h-full w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[var(--color-surface-1)] pk-panel">
         <header className="flex items-baseline gap-3 border-b border-[var(--color-line)] px-5 py-4">
           <h2 className="text-[15px] font-semibold tracking-tight text-zinc-100">Folders</h2>
           <p className="text-[11px] text-zinc-600">Optional groups, shown in every lane</p>
@@ -284,15 +288,7 @@ function FolderSession({
 
       {folder.ownSession && (
         <div className="flex flex-wrap items-center gap-2 pl-5 text-zinc-500">
-          <select
-            value={folder.permissionMode}
-            onChange={(e) => void onUpdate({ permissionMode: e.target.value as FolderPermissionMode })}
-            aria-label={`Permissions for ${folder.name}`}
-            className="rounded border border-[var(--color-line)] bg-transparent px-1 py-0.5 text-[11.5px] text-zinc-300"
-          >
-            <option value="default">Ask on the card before changes</option>
-            <option value="acceptEdits">Allow file edits, ask for the rest</option>
-          </select>
+          <FolderRights folder={folder} running={status === 'running'} onUpdate={onUpdate} />
           {status === 'running' && onStop && (
             <button onClick={() => void onStop()} className="rounded px-1.5 py-0.5 hover:bg-white/5 hover:text-zinc-200">
               Stop

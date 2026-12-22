@@ -320,7 +320,8 @@ function normalizeOptions(values) {
     if (!label || seen.has(label)) continue;
     seen.add(label);
     const description = typeof source?.description === "string" ? source.description.trim().slice(0, MAX_OPTION_DESCRIPTION) : "";
-    out.push(description ? { label, description } : { label });
+    const grant = source?.grant === "session" || source?.grant === "folder" ? source.grant : null;
+    out.push({ label, ...description ? { description } : {}, ...grant ? { grant } : {} });
     if (out.length === MAX_OPTIONS) break;
   }
   return out;
@@ -953,6 +954,143 @@ function lastEntries(entries, max) {
   return { entries: entries.filter((e) => kept.has(e.id) || e.parent !== void 0 && calls.has(e.parent)), cut: true };
 }
 
+// src/core/permissions.ts
+var RULE_LISTS = ["allow", "ask", "deny"];
+var SENSITIVE_RULES = [
+  "Bash(git push *)",
+  "Bash(git reset --hard *)",
+  "Bash(git clean *)",
+  "Bash(rm *)",
+  "Bash(sudo *)",
+  "Bash(npm publish *)"
+];
+var MAX_RULES = 200;
+var MAX_RULE_LENGTH = 400;
+var RULE = /^([A-Z][A-Za-z]*|mcp__[A-Za-z0-9_*-]+)(?:\((.+)\))?$/;
+function isRule(value) {
+  return typeof value === "string" && value.length <= MAX_RULE_LENGTH && !/[\r\n\0]/.test(value) && RULE.test(value);
+}
+function toRule(text) {
+  if (typeof text !== "string") return null;
+  const typed = text.trim();
+  if (!typed) return null;
+  if (isRule(typed)) return typed;
+  if (/[\r\n\0;&|`$<>()]/.test(typed)) return null;
+  const rule = `Bash(${typed.replace(/\\/g, "\\\\")}${typed.endsWith("*") ? "" : " *"})`;
+  return isRule(rule) ? rule : null;
+}
+function ruleText(rule) {
+  if (!rule.ruleContent) return rule.toolName;
+  return `${rule.toolName}(${rule.ruleContent.replace(/[\\()]/g, "\\$&")})`;
+}
+function parseRule(rule) {
+  const [, toolName, content] = RULE.exec(rule) ?? [null, rule];
+  return content ? { toolName, ruleContent: content.replace(/\\([\\()])/g, "$1") } : { toolName };
+}
+function cleanRules(values) {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values.filter(isRule))].slice(0, MAX_RULES);
+}
+function defaultRules() {
+  return { allow: [], ask: [...SENSITIVE_RULES], deny: [] };
+}
+function normalizeRules(raw) {
+  if (!raw || typeof raw !== "object") return defaultRules();
+  return { allow: cleanRules(raw.allow), ask: cleanRules(raw.ask), deny: cleanRules(raw.deny) };
+}
+function readableRule(rule) {
+  const command = /^Bash\((.+)\)$/.exec(rule);
+  if (command) return command[1].replace(/\\([\\()])/g, "$1");
+  return rule === "Bash" ? "all Bash commands" : rule;
+}
+function catchesCommand(rule, command) {
+  if (rule === "Bash") return true;
+  const content = /^Bash\((.+)\)$/.exec(rule)?.[1];
+  if (!content) return false;
+  const pattern = content.replace(/:\*$/, " *").replace(/\\([\\()])/g, "$1");
+  const source = pattern.replace(/ \*$/, "\0").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace("\0", "( .*)?");
+  return new RegExp(`^${source}$`, "s").test(`${command} next`);
+}
+function filesUnder(root, rest) {
+  return `/${root.replace(/[[\]*?!\\]/g, "\\$&")}/${rest}`;
+}
+function rightsKey(folder) {
+  return JSON.stringify([folder.permissionMode, folder.rules.allow, folder.rules.ask, folder.rules.deny, folder.sessionRules]);
+}
+function sessionPermissions(folder, root, foldersFile) {
+  return {
+    allow: [.../* @__PURE__ */ new Set([...folder.rules.allow, ...folder.sessionRules])],
+    ask: [...folder.rules.ask, `Edit(${filesUnder(root, ".claude/settings.json")})`, `Edit(${filesUnder(root, ".claude/settings.local.json")})`],
+    deny: [...folder.rules.deny, `Edit(${filesUnder(foldersFile, "").replace(/\/$/, "")})`]
+  };
+}
+var FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+var MAX_LABEL = 110;
+var MAX_DESCRIPTION = 390;
+function suggestedRules(suggestions) {
+  if (!Array.isArray(suggestions)) return [];
+  const rules = [];
+  for (const s of suggestions) {
+    if (s?.type !== "addRules" || s.behavior !== "allow" || !Array.isArray(s.rules)) continue;
+    for (const r of s.rules) {
+      if (typeof r?.toolName !== "string") continue;
+      const rule = {
+        toolName: r.toolName,
+        ...typeof r.ruleContent === "string" && r.ruleContent ? { ruleContent: r.ruleContent } : {}
+      };
+      if (!isRule(ruleText(rule))) return [];
+      rules.push(rule);
+    }
+  }
+  return rules;
+}
+function grantsFor(prompt, where) {
+  if (!Array.isArray(prompt.suggestions) || !prompt.suggestions.length) return [];
+  const { tool } = prompt;
+  const files = FILE_TOOLS.includes(tool);
+  const whole = [files ? { toolName: "Edit", ruleContent: filesUnder(where.root, "**") } : { toolName: tool }];
+  if (!whole.every((r) => isRule(ruleText(r)))) return [];
+  const similar = files ? [] : suggestedRules(prompt.suggestions);
+  const sameAsWhole = similar.length === 1 && ruleText(similar[0]) === ruleText(whole[0]);
+  const sets = [];
+  if (similar.length && !sameAsWhole) {
+    const texts = similar.map((r) => readableRule(ruleText(r)));
+    const list = texts.map((t) => `\u201C${t}\u201D`).join(" and ");
+    const what = list.length <= 60 ? list : `these ${similar.length === 1 ? "commands" : `${similar.length} rules`}`;
+    const detail = `Exactly: ${texts.join("  \xB7  ")}${texts.some((t) => t.endsWith("*")) ? "  (* is anything)" : ""}`;
+    if (detail.length <= MAX_DESCRIPTION - 80) sets.push({ rules: similar, what, name: texts.join(", "), detail: () => detail });
+  }
+  const everything = files ? "all file changes in this project" : tool === "Bash" ? "all Bash commands" : `every use of ${tool}`;
+  sets.push({
+    rules: whole,
+    what: everything,
+    name: everything,
+    detail: (scope) => {
+      if (files) return "Every file in the project folder, no matter which";
+      if (tool !== "Bash") return `Whatever it is used for`;
+      const kept = scope === "folder" || where.folder ? [...where.folder.rules.ask, ...where.folder.rules.deny] : [...SENSITIVE_RULES];
+      const names = kept.filter((r) => r.startsWith("Bash(")).map((r) => readableRule(r).replace(/ \*$/, ""));
+      if (!names.length) return "Any command at all, without exception";
+      const shown = names.slice(0, 8).join(", ");
+      return `Any command. Not included: ${shown}${names.length > 8 ? ` and ${names.length - 8} more` : ""}`;
+    }
+  });
+  const grants = [];
+  for (const scope of where.folder ? ["session", "folder"] : ["session"]) {
+    for (const set of sets) {
+      const until = scope === "folder" ? `For every card in ${where.folder.name}, until you remove it under Folders.` : where.folder ? "Until you reset the session." : "Until this session ends.";
+      grants.push({
+        scope,
+        rules: set.rules,
+        what: set.name,
+        label: scope === "folder" ? `Always allow ${set.what} for this folder's cards` : `Allow ${set.what} for this session`,
+        description: `${set.detail(scope)}. ${until}`.slice(0, MAX_DESCRIPTION)
+      });
+    }
+  }
+  return grants.filter((g) => g.label.length <= MAX_LABEL);
+}
+
 // src/core/folder.ts
 var FOLDER_COLORS = ["slate", "rose", "amber", "lime", "emerald", "sky", "violet", "fuchsia"];
 var MAX_FOLDER_NAME = 48;
@@ -981,7 +1119,9 @@ function normalizeFolders(raw) {
       createdAt: typeof f?.createdAt === "string" ? f.createdAt : (/* @__PURE__ */ new Date(0)).toISOString(),
       ownSession: f?.ownSession === true,
       sessionId: typeof f?.sessionId === "string" && UUID2.test(f.sessionId) ? f.sessionId : null,
-      permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : "default"
+      permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : "default",
+      rules: normalizeRules(f?.rules),
+      sessionRules: cleanRules(f?.sessionRules)
     });
   }
   return out.sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : a.createdAt < b.createdAt ? -1 : 1);
@@ -1475,7 +1615,9 @@ var Store = class _Store {
         createdAt: now(),
         ownSession: readOwnSession(input.ownSession) ?? false,
         sessionId: null,
-        permissionMode: "default"
+        permissionMode: "default",
+        rules: defaultRules(),
+        sessionRules: []
       };
       this.saveFolders([...folders, folder]);
       return folder;
@@ -1487,6 +1629,7 @@ var Store = class _Store {
       const folders = this.folders();
       const folder = folders.find((f) => f.id === id);
       if (!folder) throw refuse(404, `No folder with id "${id}"`);
+      const session = folder.sessionId;
       if (changes.name !== void 0) {
         const name2 = cleanFolderName(changes.name);
         if (!name2) throw refuse(400, "A folder needs a name.");
@@ -1513,8 +1656,48 @@ var Store = class _Store {
         }
         folder.permissionMode = changes.permissionMode;
       }
+      if (changes.addRule !== void 0) {
+        const { list, rule } = changes.addRule ?? {};
+        if (!RULE_LISTS.includes(list)) throw refuse(400, `Unknown list "${list}". One of: ${RULE_LISTS.join(", ")}`);
+        if (!isRule(rule)) throw refuse(400, `"${rule}" is not a permission rule.`);
+        if (folder.rules[list].length >= MAX_RULES) throw refuse(400, `A list holds at most ${MAX_RULES} rules.`);
+        for (const other of RULE_LISTS) {
+          if (other !== list) folder.rules[other] = folder.rules[other].filter((r) => r !== rule);
+        }
+        if (!folder.rules[list].includes(rule)) folder.rules[list].push(rule);
+      }
+      if (changes.removeRule !== void 0) {
+        const { list, rule } = changes.removeRule ?? {};
+        if (list === "session") folder.sessionRules = folder.sessionRules.filter((r) => r !== rule);
+        else if (RULE_LISTS.includes(list)) folder.rules[list] = folder.rules[list].filter((r) => r !== rule);
+        else throw refuse(400, `Unknown list "${list}".`);
+      }
       if (changes.resetSession === true) folder.sessionId = null;
       if (changes.sessionId !== void 0) folder.sessionId = changes.sessionId;
+      if (folder.sessionId !== session) folder.sessionRules = [];
+      this.saveFolders(folders);
+      return folder;
+    });
+  }
+  /**
+   * Keep what the user allowed on a card. `folder` adds to that folder's allow
+   * list; `session` is remembered on the folder whose session it is, if it is
+   * one (an ordinary worker's own Claude Code keeps it until it ends). Only
+   * ever adds to what is allowed: the ask and deny lists stay, and still win.
+   */
+  keepGrant(scope, rules, where) {
+    if (!rules.every(isRule)) throw refuse(400, "Not a permission rule.");
+    return withLock(this.paths.boardLock, () => {
+      const folders = this.folders();
+      const folder = folders.find((f) => scope === "folder" ? f.id === where.folder : f.sessionId === where.session);
+      if (!folder) {
+        if (scope === "folder") throw refuse(404, "The folder is gone.");
+        return null;
+      }
+      const list = scope === "folder" ? folder.rules.allow : folder.sessionRules;
+      const added = rules.filter((r) => !list.includes(r));
+      if (list.length + added.length > MAX_RULES) throw refuse(400, `A list holds at most ${MAX_RULES} rules.`);
+      list.push(...added);
       this.saveFolders(folders);
       return folder;
     });
@@ -3750,9 +3933,10 @@ var FolderRunner = class {
     }
     let sessionId = folder.sessionId;
     const resume = Boolean(sessionId && findTranscript(sessionId));
+    let rights = folder;
     if (!resume) {
       sessionId = randomUUID();
-      this.store.updateFolder(folder.id, { sessionId });
+      rights = this.store.updateFolder(folder.id, { sessionId });
     }
     const cli = this.options.cli ?? cliCommand(this.store.root);
     const args = [
@@ -3766,6 +3950,9 @@ var FolderRunner = class {
       // there is no card for the permission hook to ask on, and -p would deny it
       "--allowedTools",
       `Bash(${cli}:*)`,
+      // the folder's own rights, for this run alone: no settings file is touched
+      "--settings",
+      JSON.stringify({ permissions: sessionPermissions(rights, this.store.root, this.store.paths.folders) }),
       "--output-format",
       "stream-json",
       "--verbose"
@@ -3788,7 +3975,7 @@ var FolderRunner = class {
         cwd: this.store.root,
         // no stdin: `claude -p` otherwise waits for piped input
         stdio: ["ignore", log ?? "ignore", "pipe"],
-        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id }
+        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights) }
       });
     } catch (err) {
       if (log !== null) fs16.closeSync(log);
@@ -3800,6 +3987,7 @@ var FolderRunner = class {
       sessionId,
       worker: folderWorkerName(folder),
       startedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      rights: rightsKey(rights),
       stderr: "",
       stopped: false
     };
@@ -3841,7 +4029,7 @@ var FolderRunner = class {
       }
     }
     let ok = run3.stopped || this.closed || code === 0 && !error;
-    if (ok && !run3.stopped && !this.closed && !this.claimedSince(folder.id, run3)) {
+    if (ok && !run3.stopped && !this.closed && !this.rightsChanged(folder.id, run3) && !this.claimedSince(folder.id, run3)) {
       ok = false;
       reason = "The folder session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.";
     }
@@ -3858,6 +4046,15 @@ var FolderRunner = class {
       );
     } catch {
       return [];
+    }
+  }
+  /** `next` hands a session with outdated rights no card, so that it ends and starts again with the new ones. */
+  rightsChanged(folderId, run3) {
+    try {
+      const folder = this.store.folders().find((f) => f.id === folderId);
+      return Boolean(folder && rightsKey(folder) !== run3.rights);
+    } catch {
+      return false;
     }
   }
   /** Did this run claim any card? A claim stamps startedAt and the worker name on it. */
@@ -4765,6 +4962,14 @@ function refuseRemoteSession(res) {
     error: "A folder session runs Claude Code on the machine serving the board. Turn it on from a browser on that machine."
   });
 }
+function mayGrant(req) {
+  return isLoopback(req) && Boolean(req.headers.origin);
+}
+function refuseGrant(res) {
+  sendJson(res, 403, {
+    error: "Lasting permissions can only be changed in a browser on the machine serving the board. Allowing once works from anywhere."
+  });
+}
 async function startServer(store, options = {}) {
   const config = store.config();
   const port = options.port ?? config.port;
@@ -5037,6 +5242,25 @@ async function startServer(store, options = {}) {
       if ((body.ownSession === true || body.permissionMode !== void 0) && !isLoopback(req)) {
         return refuseRemoteSession(res);
       }
+      if (body.addRule !== void 0 || body.removeRule !== void 0) {
+        if (!mayGrant(req)) return refuseGrant(res);
+        if (body.addRule) {
+          const typed = body.addRule.rule;
+          const rule = toRule(typed);
+          if (!rule) {
+            return sendJson(res, 400, {
+              error: `"${typed}" is not a rule. Type one command such as "npm test", or a rule such as WebFetch(domain:example.com).`
+            });
+          }
+          const cli = (options.folderRunner || void 0)?.cli ?? cliCommand(s.root);
+          if (body.addRule.list !== "allow" && catchesCommand(rule, cli)) {
+            return sendJson(res, 400, {
+              error: `${rule} would also stop the board's own commands, and the folder's session could not work any more. Name the commands you mean.`
+            });
+          }
+          body.addRule = { list: body.addRule.list, rule };
+        }
+      }
       sendJson(res, 200, s.updateFolder(params.fid, body));
       ensureRunner(projectId(s.root), s);
       nudge(projectId(s.root));
@@ -5136,6 +5360,10 @@ async function startServer(store, options = {}) {
         return sendJson(res, 400, { error: "A message needs text" });
       }
       const role = body.role === "claude" ? "claude" : "user";
+      if (Array.isArray(body.choices) && !mayGrant(req)) {
+        const open3 = s.get(params.id)?.messages.filter((m) => m.needsAnswer && !m.answeredBy && !m.withdrawn) ?? [];
+        if (open3.some((m) => m.options?.some((o) => o.grant && body.choices.includes(o.label)))) return refuseGrant(res);
+      }
       const { task, message } = s.message(params.id, body.text.trim(), role, {
         // the question a click on one of its options answers, and which options were picked
         ...role === "user" && typeof body.answers === "string" ? { answers: body.answers } : {},
@@ -5882,8 +6110,33 @@ function describeTool2(name2, input) {
 function permit(decision) {
   return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } };
 }
+function grantStanding(store, card, input, grant, cardFolder) {
+  const texts = grant.rules.map(ruleText);
+  const { what } = grant;
+  try {
+    const folder = store.keepGrant(grant.scope, texts, { folder: card.folder, session: input.session_id ?? "" });
+    store.activity(
+      card.id,
+      grant.scope === "folder" ? `You allowed for folder ${folder.name} from now on: ${what}` : `You allowed for this session${folder ? ` of folder ${folder.name}` : ""}: ${what}`
+    );
+    const updates = [{ type: "addRules", rules: grant.rules, behavior: "allow", destination: "session" }];
+    if (texts.includes("Bash")) {
+      const except = { ask: cardFolder?.rules.ask ?? SENSITIVE_RULES, deny: cardFolder?.rules.deny ?? [] };
+      for (const behavior of ["ask", "deny"]) {
+        const rules = except[behavior].map(parseRule);
+        if (rules.length) updates.push({ type: "addRules", rules, behavior, destination: "session" });
+      }
+    }
+    return permit({ behavior: "allow", updatedPermissions: updates });
+  } catch (err) {
+    store.activity(card.id, `Allowed once only, the permission could not be kept: ${err.message}`, "error");
+    return permit({ behavior: "allow" });
+  }
+}
 async function permissionOnBoard(store, card, input, timeoutMs2) {
   const name2 = input.tool_name ?? "a tool";
+  const folder = card.folder ? store.folders().find((f) => f.id === card.folder && f.ownSession) ?? null : null;
+  const grants = grantsFor({ tool: name2, suggestions: input.permission_suggestions }, { root: store.root, folder });
   const { messages } = store.askAll(
     card.id,
     [
@@ -5894,6 +6147,7 @@ ${describeTool2(name2, input.tool_input)}`,
         header: "Permission",
         options: [
           { label: ALLOW, description: "Let Claude do this once" },
+          ...grants.map((g) => ({ label: g.label, description: g.description, grant: g.scope })),
           { label: DENY, description: "Claude skips it and carries on; write why to steer it" }
         ]
       }
@@ -5911,6 +6165,8 @@ ${describeTool2(name2, input.tool_input)}`,
   if (outcome2.status !== "answered") return null;
   const answer = outcome2.answers[0].answer;
   const said = answer.text.trim();
+  const grant = grants.find((g) => answer.choices?.includes(g.label));
+  if (grant) return grantStanding(store, card, input, grant, folder);
   if (answer.choices?.includes(ALLOW) || said.toLowerCase() === ALLOW.toLowerCase()) return permit({ behavior: "allow" });
   const reason = answer.choices?.includes(DENY) || said.toLowerCase() === DENY.toLowerCase() ? "" : said;
   return permit({
@@ -6191,7 +6447,10 @@ async function waitCommand(store, args) {
 }
 function switchedOff(store, spec) {
   if (!spec.folder || envVar("FOLDER_SESSION") !== spec.folder.id) return false;
-  return !store.folders().some((f) => f.id === spec.folder.id && f.ownSession);
+  const folder = store.folders().find((f) => f.id === spec.folder.id && f.ownSession);
+  if (!folder) return true;
+  const rights = envVar("FOLDER_RIGHTS");
+  return rights !== void 0 && rights !== rightsKey(folder);
 }
 function claimWorkable(store, spec) {
   if (switchedOff(store, spec)) return null;

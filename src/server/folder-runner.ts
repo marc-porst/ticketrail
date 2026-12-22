@@ -8,6 +8,7 @@ import { folderWorkerName, mayClaim, type Folder } from '../core/folder.ts';
 import { findTranscript } from '../core/model.ts';
 import { cliCommand } from '../core/board-init.ts';
 import { findClaude, lastLine, NO_CLAUDE } from './claude.ts';
+import { rightsKey, sessionPermissions } from '../core/permissions.ts';
 import type { FolderSessionState } from '../core/presence.ts';
 
 export type { FolderSessionState };
@@ -60,6 +61,8 @@ interface Run {
   /** The worker name its claims carry, as it was when the run started. */
   worker: string;
   startedAt: string;
+  /** The folder's rights as this run got them. */
+  rights: string;
   stderr: string;
   stopped: boolean;
 }
@@ -202,9 +205,11 @@ export class FolderRunner {
     // resume the folder's conversation while Claude Code still has it; otherwise start a new one
     let sessionId = folder.sessionId;
     const resume = Boolean(sessionId && findTranscript(sessionId));
+    let rights = folder;
     if (!resume) {
       sessionId = randomUUID();
-      this.store.updateFolder(folder.id, { sessionId });
+      // a new session also starts without what was allowed for the old one
+      rights = this.store.updateFolder(folder.id, { sessionId });
     }
     const cli = this.options.cli ?? cliCommand(this.store.root);
     const args = [
@@ -218,6 +223,9 @@ export class FolderRunner {
       // there is no card for the permission hook to ask on, and -p would deny it
       '--allowedTools',
       `Bash(${cli}:*)`,
+      // the folder's own rights, for this run alone: no settings file is touched
+      '--settings',
+      JSON.stringify({ permissions: sessionPermissions(rights, this.store.root, this.store.paths.folders) }),
       '--output-format',
       'stream-json',
       '--verbose',
@@ -240,7 +248,7 @@ export class FolderRunner {
         cwd: this.store.root,
         // no stdin: `claude -p` otherwise waits for piped input
         stdio: ['ignore', log ?? 'ignore', 'pipe'],
-        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id },
+        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights) },
       });
     } catch (err) {
       if (log !== null) fs.closeSync(log);
@@ -253,6 +261,7 @@ export class FolderRunner {
       sessionId: sessionId!,
       worker: folderWorkerName(folder),
       startedAt: new Date().toISOString(),
+      rights: rightsKey(rights),
       stderr: '',
       stopped: false,
     };
@@ -298,7 +307,7 @@ export class FolderRunner {
     }
     let ok = run.stopped || this.closed || (code === 0 && !error);
     // a clean exit that claimed nothing while work waited would only be started again and again
-    if (ok && !run.stopped && !this.closed && !this.claimedSince(folder.id, run)) {
+    if (ok && !run.stopped && !this.closed && !this.rightsChanged(folder.id, run) && !this.claimedSince(folder.id, run)) {
       ok = false;
       reason = 'The folder session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.';
     }
@@ -321,6 +330,16 @@ export class FolderRunner {
         );
     } catch {
       return [];
+    }
+  }
+
+  /** `next` hands a session with outdated rights no card, so that it ends and starts again with the new ones. */
+  private rightsChanged(folderId: string, run: Run): boolean {
+    try {
+      const folder = this.store.folders().find((f) => f.id === folderId);
+      return Boolean(folder && rightsKey(folder) !== run.rights);
+    } catch {
+      return false;
     }
   }
 

@@ -10,6 +10,7 @@ import { agentExists, readAgent } from '../../core/agents.ts';
 import { describeFilter, isEmptyFilter, matchesFilter, parseFilter, type WorkFilter } from '../../core/filter.ts';
 import { folderWorkerName, mayClaim, type Folder } from '../../core/folder.ts';
 import { envVar, findWorktree } from '../../core/paths.ts';
+import { rightsKey } from '../../core/permissions.ts';
 import { ensureHooks } from '../../core/board-init.ts';
 import { describeNews, hasNews, markSeen, unseenNews } from '../../core/news.ts';
 
@@ -132,12 +133,17 @@ export async function waitCommand(store: Store, args: Args): Promise<void> {
 
 /**
  * Has the user turned off "own session" on the folder whose session this is?
- * Then it takes no more cards: ordinary workers do now. Only for a session the
+ * Then it takes no more cards: ordinary workers do now. Same when its rights changed. Only for a session the
  * board started (it sets the variable); a terminal worker may name any folder.
  */
 function switchedOff(store: Store, spec: WorkerSpec): boolean {
   if (!spec.folder || envVar('FOLDER_SESSION') !== spec.folder.id) return false;
-  return !store.folders().some((f) => f.id === spec.folder!.id && f.ownSession);
+  const folder = store.folders().find((f) => f.id === spec.folder!.id && f.ownSession);
+  if (!folder) return true;
+  // Claude Code reads a folder's rights when it starts. Changed since: take no more
+  // cards, so the session ends and the board starts it again with the new ones.
+  const rights = envVar('FOLDER_RIGHTS');
+  return rights !== undefined && rights !== rightsKey(folder);
 }
 
 /**

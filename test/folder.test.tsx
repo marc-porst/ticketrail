@@ -36,6 +36,8 @@ const folder = (id: string, order: string): Folder => ({
   ownSession: false,
   sessionId: null,
   permissionMode: 'default',
+  rules: { allow: [], ask: [], deny: [] },
+  sessionRules: [],
 });
 const card = (id: string, order: string, f: string | null = null, column: Task['column'] = 'implement') =>
   ({ id, order, number: 1, folder: f, column, title: id }) as Task;

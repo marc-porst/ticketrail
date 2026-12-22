@@ -1,4 +1,4 @@
-import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, Folder, FolderColor, FolderPermissionMode, BoardMessage, Mode, NotificationSettings, ImportResult, RepoScan, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
+import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, Folder, FolderColor, FolderPermissionMode, BoardMessage, Mode, NotificationSettings, ImportResult, RepoScan, RuleList, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -157,6 +157,8 @@ export function apiFor(projectId: string) {
       ownSession: boolean;
       permissionMode: FolderPermissionMode;
       resetSession: boolean;
+      addRule: { list: RuleList; rule: string };
+      removeRule: { list: RuleList | 'session'; rule: string };
     }>,
   ) => request<Folder>(`${base}/folders/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
 

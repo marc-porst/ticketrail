@@ -21,7 +21,9 @@ export function QuestionOptions({
   compact?: boolean;
 }) {
   const [picked, setPicked] = useState<string[]>([]);
-  const options = question.options ?? [];
+  const all = question.options ?? [];
+  // a lasting permission needs its full text in view, so the small buttons leave it to the open card
+  const options = compact ? all.filter((o) => !o.grant) : all;
   if (!options.length) return null;
 
   const answered = Boolean(question.answeredBy || question.withdrawn);
@@ -79,6 +81,9 @@ export function QuestionOptions({
           );
         })}
       </div>
+      {options.length < all.length && !answered && (
+        <p className="text-[10.5px] text-zinc-500">Open the card to allow it for longer.</p>
+      )}
       {multi && !answered && (
         <button
           type="button"

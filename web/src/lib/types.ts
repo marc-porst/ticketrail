@@ -40,6 +40,8 @@ export {
   laneOrder,
   normalizeFolders,
 } from '../../../src/core/folder.ts';
+export type { FolderRules, RuleList } from '../../../src/core/permissions.ts';
+export { SENSITIVE_RULES, WEB_RULES, normalizeRules, readableRule } from '../../../src/core/permissions.ts';
 export { modelLabel } from '../../../src/core/model.ts';
 
 export type { FolderSessionState, WaitingWorker, WorkerPresence } from '../../../src/core/presence.ts';

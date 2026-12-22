@@ -245,7 +245,17 @@ reads it and carries on by itself.
 When Claude needs your permission, say to run a command, the card asks you too: **Allow** or
 **Deny**. Deny on the card, and Claude skips that step and carries on with the card. Write a reason
 instead of pressing Deny, and Claude reads it. You can still answer in the terminal; whichever you
-answer first counts, and the card catches up. A **No** typed in the terminal stops Claude, though,
+answer first counts, and the card catches up.
+
+**Tired of the same question?** Open the card: next to **Allow** and **Deny** you can also allow
+something from now on. You choose how much (the commands Claude Code considers similar, such as
+`npm test *`, or everything that tool does) and for how long (**for this session**, or for good
+**for this folder's cards** if the card's folder has [its own session](#a-folder-with-its-own-session-no-terminal-needed-)).
+Each button spells out exactly what it allows. It counts at once, and the card's **Activity** notes
+what you allowed and when. `git push`, `rm` and a few other risky commands still ask, even after you
+allow all Bash commands.
+
+A **No** typed in the terminal stops Claude, though,
 until you tell it there what to do next. The card then says it is waiting in the terminal.
 
 ### Watching the work ⚡
@@ -576,8 +586,23 @@ so A remembers A's earlier cards. It never sees cards from other folders, and ot
 (including a plain `/ticketrail-work`) leave this folder's cards alone.
 
 **Questions and permissions** show up on the card as buttons, just like with a terminal worker.
-In the folder's row you choose between **Ask on the card before changes** (every prompt) and
-**Allow file edits, ask for the rest**. Ticketrail's own commands never ask.
+Ticketrail's own commands never ask.
+
+**What it may do without asking.** The folder's row has a switch each for **Change files**, **All Bash
+commands** and **Web access**. **Rules** opens the full list, in the order it counts:
+
+| List | What it does |
+|---|---|
+| **Blocked** | Never runs, not even with a question. Beats the other two. |
+| **Always asks** | Asks on the card every time, even if it is also allowed. |
+| **Allowed** | Runs without a question. |
+
+Type a command (`npm test` also covers `npm test --watch`) or one of
+[Claude Code's own rules](https://code.claude.com/docs/en/permissions), such as
+`WebFetch(domain:example.com)`. **Always asks** starts out with `git push`, `git reset --hard`,
+`git clean`, `rm`, `sudo` and `npm publish`; remove what you don't need there. What you allow **for
+this folder's cards** on a card lands in **Allowed**. What you allow **for this session** is listed
+separately and lasts across cards until you press **Reset session**. Rules belong to this one folder.
 
 **Stop** (while it runs) ends the session and puts its card back in its lane. **Reset session**
 makes the folder forget everything: its next card starts a fresh conversation. That's useful when
@@ -595,6 +620,12 @@ to your normal `/ticketrail-work` worker again.
 >   other's way.
 > - Turning a session on is only possible from a browser on the machine running the board, since it
 >   starts Claude there.
+> - Lasting permissions can only be given in a browser on that machine too. From another device you
+>   can still press **Allow** for one time.
+> - If you change the rules while the session is working, it finishes its card first. Then it starts
+>   again with the new rules and keeps its memory.
+> - Allowing **all** Bash commands is a lot of trust: a command can do anything your account can,
+>   in ways no list catches (a script that deletes files is not `rm`). Prefer single commands.
 > - The board needs to be running (`./start.sh`) for folder sessions to start. If it stops in the
 >   middle of a card, that card goes back to its lane and is picked up again next time.
 > - Each run's output is logged in `.ticketrail/.runtime/folder-runs/<folder-id>.log`. The CLI
@@ -799,7 +830,12 @@ as buttons on the card face and in the chat. Claude Code's own question picker
 (`AskUserQuestion`) and plan-mode approval are caught by a hook that `ticketrail init` installs
 into `.claude/settings.local.json`: the question lands on the card, and the answer goes back to
 Claude as the tool's result. Permission prompts (`PermissionRequest`) land on the card as
-**Allow** / **Deny**; a deny tells Claude why and lets it carry on (`interrupt: false`), where a
+**Allow** / **Deny**, plus lasting choices built from the rules Claude Code suggests
+(`permission_suggestions`). Those go back as `updatedPermissions` for the session; Claude Code does
+all the matching, so chained commands need every part allowed. A folder keeps its rules in
+`folders.json` (`rules`, and `sessionRules`, since `--resume` forgets them) and its session gets them
+with `--settings`. A prompt caused by an "always ask" rule comes without suggestions and offers only
+Allow and Deny. A deny tells Claude why and lets it carry on (`interrupt: false`), where a
 "No" in the terminal ends its turn. The terminal can still answer while the card asks: the hook
 takes the question off the card when the tool runs (`PostToolUse`), the user types a prompt
 (`UserPromptSubmit`), or the hook itself is ended, so no button is left that nothing listens to.

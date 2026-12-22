@@ -13,7 +13,8 @@ import {
   removeProject,
   shortenPath,
 } from '../core/registry.ts';
-import { initBoard } from '../core/board-init.ts';
+import { cliCommand, initBoard } from '../core/board-init.ts';
+import { catchesCommand, toRule } from '../core/permissions.ts';
 import { chooseFolder } from './folder-dialog.ts';
 import { BoardWatcher, type BoardEvent } from '../core/watch.ts';
 import { workerPresence } from '../core/presence.ts';
@@ -108,6 +109,21 @@ function refuseRemoteChat(res: ServerResponse): void {
 function refuseRemoteSession(res: ServerResponse): void {
   sendJson(res, 403, {
     error: 'A folder session runs Claude Code on the machine serving the board. Turn it on from a browser on that machine.',
+  });
+}
+
+/**
+ * Lasting permissions come from a click in a browser on this machine, never
+ * from a script: a browser always sends Origin with a write (and it was checked
+ * against the host), while a plain curl from Claude's own shell does not.
+ */
+function mayGrant(req: IncomingMessage): boolean {
+  return isLoopback(req) && Boolean(req.headers.origin);
+}
+
+function refuseGrant(res: ServerResponse): void {
+  sendJson(res, 403, {
+    error: 'Lasting permissions can only be changed in a browser on the machine serving the board. Allowing once works from anywhere.',
   });
 }
 
@@ -438,6 +454,25 @@ export async function startServer(
       if ((body.ownSession === true || body.permissionMode !== undefined) && !isLoopback(req)) {
         return refuseRemoteSession(res);
       }
+      if (body.addRule !== undefined || body.removeRule !== undefined) {
+        if (!mayGrant(req)) return refuseGrant(res);
+        if (body.addRule) {
+          const typed = body.addRule.rule;
+          const rule = toRule(typed);
+          if (!rule) {
+            return sendJson(res, 400, {
+              error: `"${typed}" is not a rule. Type one command such as "npm test", or a rule such as WebFetch(domain:example.com).`,
+            });
+          }
+          const cli = (options.folderRunner || undefined)?.cli ?? cliCommand(s.root);
+          if (body.addRule.list !== 'allow' && catchesCommand(rule, cli)) {
+            return sendJson(res, 400, {
+              error: `${rule} would also stop the board's own commands, and the folder's session could not work any more. Name the commands you mean.`,
+            });
+          }
+          body.addRule = { list: body.addRule.list, rule };
+        }
+      }
       sendJson(res, 200, s.updateFolder(params.fid, body));
       ensureRunner(projectId(s.root), s);
       nudge(projectId(s.root));
@@ -561,6 +596,10 @@ export async function startServer(
         return sendJson(res, 400, { error: 'A message needs text' });
       }
       const role = body.role === 'claude' ? 'claude' : 'user';
+      if (Array.isArray(body.choices) && !mayGrant(req)) {
+        const open = s.get(params.id)?.messages.filter((m) => m.needsAnswer && !m.answeredBy && !m.withdrawn) ?? [];
+        if (open.some((m) => m.options?.some((o) => o.grant && body.choices.includes(o.label)))) return refuseGrant(res);
+      }
       const { task, message } = s.message(params.id, body.text.trim(), role, {
         // the question a click on one of its options answers, and which options were picked
         ...(role === 'user' && typeof body.answers === 'string' ? { answers: body.answers } : {}),

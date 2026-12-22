@@ -1,5 +1,6 @@
 import { normalizeActions, type ChatAction } from './chat-action.ts';
 import { isSkillName } from './skill-rules.ts';
+import type { GrantScope } from './permissions.ts';
 
 export const COLUMNS = [
   'backlog',
@@ -119,6 +120,8 @@ export interface ActivityEntry {
 export interface QuestionOption {
   label: string;
   description?: string;
+  /** Picking it gives a lasting permission, not a one-off answer: only from this machine. */
+  grant?: GrantScope;
 }
 
 /** Most options one question may offer, and the longest a label or description may be. */
@@ -421,7 +424,8 @@ export function normalizeOptions(values: unknown): QuestionOption[] {
     seen.add(label);
     const description =
       typeof source?.description === 'string' ? source.description.trim().slice(0, MAX_OPTION_DESCRIPTION) : '';
-    out.push(description ? { label, description } : { label });
+    const grant = source?.grant === 'session' || source?.grant === 'folder' ? (source.grant as GrantScope) : null;
+    out.push({ label, ...(description ? { description } : {}), ...(grant ? { grant } : {}) });
     if (out.length === MAX_OPTIONS) break;
   }
   return out;

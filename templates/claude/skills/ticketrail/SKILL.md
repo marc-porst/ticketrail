@@ -182,7 +182,8 @@ restart this worker when convenient. The hooks only act on the card your session
 
 - **AskUserQuestion / ExitPlanMode** land on the card with their options as buttons. The answer
   given there comes back as the tool's normal result.
-- **A permission prompt** lands on the card as Allow / Deny. On a deny you get the user's reason
+- **A permission prompt** lands on the card as Allow / Deny, or allowed for the session or folder.
+  Only the user widens permissions: never edit `folders.json` or call the board's API for it. On a deny you get the user's reason
   and keep going: do not retry the same thing, carry on without it or ask on the card.
 - The terminal can answer any of these too; whichever answers first wins.
 - **A turn that ended mid-card** moves the card to User Input with a "waiting in the terminal"
