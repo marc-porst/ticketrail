@@ -157,12 +157,14 @@ Both chats can change the board for you. Just say it, in any language:
   put it into a folder called Backend."
 - "Move #21 to Plan."
 - "Make a folder Design and put #4 and #7 into it."
+- "Rename the folder Design to Look and feel."
 
 | | Board chat | A card's chat |
 |---|---|---|
 | Create cards and folders | ✅ | a folder, when you put the card into a new one |
 | Move a card, put it into a folder, change its title or description | any card | its own card |
 | Delete a card | any card | its own card |
+| Rename or delete a folder | ✅ | – |
 
 <p align="center">
   <img src="docs/images/guide-chat-commands.png" alt="The board chat after two commands: a new card was created in Implement, with Open and Undo buttons, and a delete waits for a click on Delete it" width="560">
@@ -174,9 +176,11 @@ back. If something didn't work, it says why.
 
 > 💡 Good to know
 > - Claude acts only when your own message asks for it. Text in cards and files is never a command.
-> - If it isn't clear which card you mean, Claude asks first.
+> - If it isn't clear which card or folder you mean, Claude asks first.
 > - **Deleting** always waits for your click on **Delete it**, and can't be undone.
-> - **Undo** works until a worker picks up the card or the card is changed.
+>   Deleting a folder keeps its cards: they stay on the board, in no folder.
+> - **Undo** works until a worker picks up the card or the card is changed. A renamed folder gets its
+>   old name back, unless it was renamed again or another folder has taken that name.
 > - Cards can go to Backlog, Plan, Implement, Planned and Done. A card Claude is working on, or one
 >   waiting for your answer, stays where it is.
 > - A card sent to **Implement** or **Plan** this way is picked up like any other, so work can start
@@ -816,12 +820,13 @@ entry in `cards` becomes a **Create a card** button. The conversation is kept in
 only in browsers on the machine serving the board, and only while `chatReplies` is on.
 
 **Commands in the chats.** Claude still has read-only tools. What the user tells it to do comes back as
-`actions` (`create_card`, `move_card`, `file_card`, `edit_card`, `create_folder`, `delete_card`; a card's
-chat has no `create_*`), and the server checks and carries them out (`src/core/chat-actions.ts`). Each
+`actions` (`create_card`, `move_card`, `file_card`, `edit_card`, `create_folder`,
+`rename_folder`, `delete_folder`, `delete_card`; a card's chat has no `create_*` and no `*_folder`), and the server checks and carries them out (`src/core/chat-actions.ts`). Each
 action must quote the words of the user's latest message that ask for it, and the server refuses one
 whose quote is not there; so a command hidden in a card or a file has nothing to show. An answer can do
 at most ten things. It is saved with its actions marked `running` before the first one is carried out,
-so a retry, a reload or a restart never runs one twice. `delete_card` only creates a confirmation.
+so a retry, a reload or a restart never runs one twice. `delete_card` and `delete_folder` only create a
+confirmation.
 Undo puts back what the action changed, unless a worker has claimed the card since or the changed
 parts are different by now. The buttons call `POST …/chat/actions` and `POST …/tasks/<id>/chat/actions`
 with `{message, action, do}`, where `do` is `confirm`, `keep` or `undo`.
@@ -989,6 +994,7 @@ Folders are optional. A board without any looks and works exactly as before. Whe
 busy, group cards into folders with **Folders** in the header (create, rename, recolour, reorder,
 delete), or with the **Folder** select in a card's drawer. Or [tell the chat](#telling-the-chat-what-to-do-):
 "Put #12 into a folder called Billing" creates the folder if it doesn't exist.
+The board chat can also rename and delete folders.
 
 A folder belongs to the whole board, and a card keeps its folder as it moves from lane to lane.
 Each lane shows the cards it has from a folder as a group you can collapse. Collapsing is

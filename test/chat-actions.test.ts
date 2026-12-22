@@ -199,6 +199,80 @@ describe('commands in the board chat', () => {
     expect(() => click('undo')).toThrow();
   });
 
+  it('renames a folder whatever its case, and puts the old name back', async () => {
+    const folder = store.createFolder({ name: 'Ideas' });
+    const [done] = await tell('Rename ideas to Plans', [{ do: 'rename_folder', folder: 'ideas', new_name: ' Plans ' }]);
+    expect(done).toMatchObject({ state: 'done', text: 'Renamed folder Ideas to Plans' });
+    expect(store.folders()).toMatchObject([{ id: folder.id, name: 'Plans' }]);
+    click('undo');
+    expect(store.folders()).toMatchObject([{ id: folder.id, name: 'Ideas' }]);
+    expect(latest()[0].state).toBe('undone');
+    // only the case
+    await tell('Write ideas small', [{ do: 'rename_folder', folder: 'Ideas', new_name: 'ideas' }]);
+    expect(store.folders()[0].name).toBe('ideas');
+  });
+
+  it('does not put the old name back when that no longer fits', async () => {
+    const folder = store.createFolder({ name: 'A' });
+    await tell('Rename A to B', [{ do: 'rename_folder', folder: 'A', new_name: 'B' }]);
+    const other = store.createFolder({ name: 'a' });
+    expect(() => click('undo')).toThrow(/another folder is called A now/);
+    store.deleteFolder(other.id);
+    store.updateFolder(folder.id, { name: 'C' });
+    expect(() => click('undo')).toThrow(/renamed since/);
+    store.deleteFolder(folder.id);
+    expect(() => click('undo')).toThrow(/the folder is gone/);
+    expect(latest()[0].state).toBe('done');
+  });
+
+  it('refuses a folder that does not exist or a name that is taken, and makes none', async () => {
+    store.createFolder({ name: 'One' });
+    store.createFolder({ name: 'Two' });
+    const failed = await tell('do all of it', [
+      { do: 'rename_folder', folder: 'Three', new_name: 'Four' },
+      { do: 'rename_folder', folder: 'One', new_name: 'two' },
+      { do: 'rename_folder', folder: 'One' },
+      { do: 'delete_folder', folder: 'Three' },
+      { do: 'delete_folder' },
+    ]);
+    expect(failed.map((a) => a.state)).toEqual(Array(5).fill('failed'));
+    expect(failed.map((a) => a.reason)).toEqual([
+      'There is no folder called "Three".',
+      expect.stringMatching(/already a folder called "two"/),
+      expect.stringMatching(/new name is missing/),
+      'There is no folder called "Three".',
+      expect.stringMatching(/Which folder/),
+    ]);
+    expect(store.folders().map((f) => f.name)).toEqual(['One', 'Two']);
+  });
+
+  it('deletes a folder only after the confirming click, and keeps its cards', async () => {
+    const folder = store.createFolder({ name: 'Old', ownSession: true });
+    const cards = [add('A', 'backlog', { folder: folder.id }), add('B', 'implement', { folder: folder.id })];
+    store.claimNext({ worker: 'folder-old', folder: folder.id, match: () => true });
+    const [ask] = await tell('Delete the folder old', [{ do: 'delete_folder', folder: 'old' }]);
+    expect(ask).toMatchObject({ state: 'confirm', text: 'Delete folder Old', folder: folder.id });
+    click('keep');
+    expect(store.folders()).toHaveLength(1);
+    await tell('Delete it after all', [{ do: 'delete_folder', folder: 'Old' }]);
+    click('confirm');
+    expect(store.folders()).toEqual([]);
+    expect(cards.map((c) => store.get(c.id)!.folder)).toEqual([null, null]);
+    // as in the Folders window: the card being worked is finished
+    expect(store.get(cards[1].id)!.column).toBe('in-progress');
+    expect(latest()[0]).toMatchObject({ state: 'done', text: 'Deleted folder Old; its 2 cards are in no folder now' });
+    expect(() => click('undo')).toThrow();
+  });
+
+  it('says so when the folder was deleted before the click', async () => {
+    const folder = store.createFolder({ name: 'Old' });
+    await tell('Delete the folder Old', [{ do: 'delete_folder', folder: 'Old' }]);
+    store.deleteFolder(folder.id);
+    expect(() => click('confirm')).toThrow(/gone already/);
+    click('keep');
+    expect(latest()[0].state).toBe('kept');
+  });
+
   it('tells Claude the folders, the lanes, and what came of its last actions', async () => {
     store.createFolder({ name: 'Empty one' });
     await tell('Create a card A', [{ do: 'create_card', title: 'A' }]);
@@ -282,12 +356,16 @@ describe('commands in a card\'s chat', () => {
   it('leaves other cards alone', async () => {
     const card = add('Mine');
     const other = add('Other');
+    store.createFolder({ name: 'Design' });
     const count = store.list().length;
     const failed = await tell('do it', [
       { do: 'move_card', card: other.number, lane: 'plan' },
       { do: 'create_card', title: 'New' },
+      { do: 'rename_folder', folder: 'Design', new_name: 'Look' },
+      { do: 'delete_folder', folder: 'Design' },
     ], card.id);
-    expect(failed.map((a) => a.state)).toEqual(['failed', 'failed']);
+    expect(failed.map((a) => a.state)).toEqual(Array(4).fill('failed'));
+    expect(store.folders().map((f) => f.name)).toEqual(['Design']);
     expect(store.get(other.id)!.column).toBe('backlog');
     expect(store.list()).toHaveLength(count);
   });
