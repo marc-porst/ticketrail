@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { ChatComposer, ChatStatus, chatButtonTone, SpeechBubble } from './ChatParts.tsx';
 import { FloatingWindow } from './FloatingWindow.tsx';
 import { Markdown } from './Markdown.tsx';
+import { useChatScroll } from '../lib/useChatScroll.ts';
 import { clockTime, cx } from '../lib/ui.ts';
 import { TYPE_LABELS, type BoardMessage, type CardIdea, type ChatState, type Task } from '../lib/types.ts';
 
@@ -60,12 +61,8 @@ export function BoardChat({
   /** The user just opened it: put the cursor in the box. */
   focus?: boolean;
 }) {
-  const bottom = useRef<HTMLDivElement>(null);
+  const bottom = useChatScroll(`${messages.at(-1)?.id} ${state?.status}`);
   const [confirming, setConfirming] = useState(false);
-
-  useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [messages.length, state?.status]);
 
   return (
     <FloatingWindow
@@ -122,40 +119,42 @@ export function BoardChat({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {!messages.length && (
-          <p className="text-[13px] leading-relaxed text-zinc-500">
-            Ask anything about this board or the project, like “What is still open?” or “Which cards touch the login?”. Claude
-            knows every card and can read the code. When something should be built, it suggests a card you can create with one
-            click.
-          </p>
-        )}
-        {messages.map((message) => (
-          <div key={message.id} className={cx('flex', message.role === 'user' ? 'justify-end' : 'justify-start')}>
-            <div
-              className={cx(
-                'max-w-[90%] min-w-0 rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed break-words',
-                message.role === 'user' ? 'bg-sky-500/15 text-sky-50' : 'bg-[var(--color-surface-3)] text-zinc-200',
-              )}
-            >
-              <p className="mb-1 text-[10.5px] font-medium tracking-wide text-zinc-500 uppercase">
-                {message.role === 'user' ? 'You' : 'Claude'} · {clockTime(message.at)}
-              </p>
-              {message.role === 'user' ? <div className="whitespace-pre-wrap">{message.text}</div> : <Markdown>{message.text}</Markdown>}
-              {message.cards?.map((idea, index) => (
-                <Idea
-                  key={index}
-                  idea={idea}
-                  card={idea.created ? tasks.find((t) => t.id === idea.created) : undefined}
-                  onCreate={() => onCreate(message.id, index)}
-                  onOpen={onOpenCard}
-                />
-              ))}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="space-y-3 p-4">
+          {!messages.length && (
+            <p className="text-[13px] leading-relaxed text-zinc-500">
+              Ask anything about this board or the project, like “What is still open?” or “Which cards touch the login?”. Claude
+              knows every card and can read the code. When something should be built, it suggests a card you can create with one
+              click.
+            </p>
+          )}
+          {messages.map((message) => (
+            <div key={message.id} className={cx('flex', message.role === 'user' ? 'justify-end' : 'justify-start')}>
+              <div
+                className={cx(
+                  'max-w-[90%] min-w-0 rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed break-words',
+                  message.role === 'user' ? 'bg-sky-500/15 text-sky-50' : 'bg-[var(--color-surface-3)] text-zinc-200',
+                )}
+              >
+                <p className="mb-1 text-[10.5px] font-medium tracking-wide text-zinc-500 uppercase">
+                  {message.role === 'user' ? 'You' : 'Claude'} · {clockTime(message.at)}
+                </p>
+                {message.role === 'user' ? <div className="whitespace-pre-wrap">{message.text}</div> : <Markdown>{message.text}</Markdown>}
+                {message.cards?.map((idea, index) => (
+                  <Idea
+                    key={index}
+                    idea={idea}
+                    card={idea.created ? tasks.find((t) => t.id === idea.created) : undefined}
+                    onCreate={() => onCreate(message.id, index)}
+                    onOpen={onOpenCard}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
-        <ChatStatus state={state} onStop={onStop} onRetry={onRetry} />
-        <div ref={bottom} />
+          ))}
+          <ChatStatus state={state} onStop={onStop} onRetry={onRetry} />
+          <div ref={bottom} />
+        </div>
       </div>
 
       <div className="shrink-0 border-t border-[var(--color-line)] p-3">
