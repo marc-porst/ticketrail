@@ -12,6 +12,8 @@ export function Settings({
   onConfirmDeletesChange,
   keepSessions,
   onKeepSessionsChange,
+  chatReplies,
+  onChatRepliesChange,
 }: {
   settings: NotificationSettings;
   onChange: (changes: Partial<NotificationSettings>) => void;
@@ -24,6 +26,9 @@ export function Settings({
   /** Save each run's session with its card. Board-wide, in config.json. */
   keepSessions?: boolean;
   onKeepSessionsChange?: (on: boolean) => void;
+  /** Claude answers chat messages directly. Board-wide, in config.json. */
+  chatReplies?: boolean;
+  onChatRepliesChange?: (on: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [permission, setPermission] = useState<Permission>(() => notificationPermission());
@@ -150,8 +155,24 @@ export function Settings({
             </>
           )}
 
+          {onChatRepliesChange && (
+            <>
+              <p className="border-t border-b border-[var(--color-line)] px-3 py-2 text-[10.5px] font-semibold tracking-wide text-zinc-500 uppercase">
+                Chat
+              </p>
+              <div className="p-1.5">
+                <Toggle
+                  label="Claude answers in the chat"
+                  hint="Each message starts a short, read-only Claude run on your account. Off: messages on a card are notes Claude reads when it next works it, and the board chat is hidden"
+                  checked={chatReplies ?? true}
+                  onChange={onChatRepliesChange}
+                />
+              </div>
+            </>
+          )}
+
           <p className="border-t border-[var(--color-line)] px-3 py-2 text-[10.5px] leading-relaxed text-zinc-600">
-            Alerts and sessions are saved in <code className="rounded bg-black/40 px-1 text-zinc-500">.ticketrail/config.json</code>, so they
+            Alerts, sessions and chat are saved in <code className="rounded bg-black/40 px-1 text-zinc-500">.ticketrail/config.json</code>, so they
             apply to this board everywhere.
           </p>
         </div>

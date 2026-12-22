@@ -1,10 +1,12 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from './Markdown.tsx';
+import { ChatComposer, ChatStatus, chatButtonTone, SpeechBubble } from './ChatParts.tsx';
 import { Attachments } from './Attachments.tsx';
 import { RelatedCards } from './RelatedCards.tsx';
 import { QuestionOptions } from './QuestionOptions.tsx';
 import { OWN_SESSION_HINT } from './FoldersModal.tsx';
 import { lazyView } from '../lib/lazyView.tsx';
+import { useSideChat } from '../lib/useSideChat.ts';
 import { ACCENT, FOLDER_TONE, clockTime, cx, labelTone, relativeTime } from '../lib/ui.ts';
 import { hasPrintableContent, openPrintView } from '../lib/print.tsx';
 import {
@@ -15,12 +17,16 @@ import {
   TYPE_LABELS,
   isReadOnlyType,
   modelLabel,
+  openOffer,
   pendingQuestion,
   MAX_FOLDER_NAME,
   type Column,
   type AgentSummary,
   type WaitingWorker,
+  type ChatState,
   type Folder,
+  type Message,
+  type Mode,
   type PastResult,
   type Task,
   type TaskType,
@@ -45,6 +51,7 @@ export function CardDetail({
   onClose,
   onPatch,
   onReply,
+  chat,
   onDelete,
   onUpload,
   onRemoveAttachment,
@@ -78,6 +85,8 @@ export function CardDetail({
     }>,
   ) => void;
   onReply: ReplyFn;
+  /** The chat's direct answers. Without it, messages are notes for the next run. */
+  chat?: ChatControls;
   /** Asks first (unless told not to), then deletes the card. */
   onDelete: () => void;
   onUpload: (files: File[]) => Promise<void>;
@@ -109,7 +118,7 @@ export function CardDetail({
   const running = task.column === 'in-progress';
   const referencedBy = allTasks.filter((t) => (t.related ?? []).includes(task.id)).length;
   const [tab, setTab] = useState<Tab>(() =>
-    waiting || task.waiting
+    waiting || task.waiting || openOffer(task)
       ? 'chat'
       : running && task.session
         ? 'session'
@@ -118,6 +127,22 @@ export function CardDetail({
           : task.plan
             ? 'plan'
             : 'description',
+  );
+
+  // one draft for every place the chat shows up, so switching tabs never loses it
+  const [draft, setDraft] = useState('');
+  const conversation = <Conversation task={task} onReply={onReply} chat={chat} draft={draft} onDraft={setDraft} />;
+  const side = useSideChat(!embedded);
+  /** Reading a plan or a result: the chat comes along, to react to it right there. */
+  const reading = (tab === 'plan' && Boolean(task.plan)) || (tab === 'result' && Boolean(task.result));
+  const chatTitle = <ChatTitle count={task.messages.length} onHide={() => side.setOpen(false)} />;
+  const chatButton = reading && !side.open && (
+    <ChatButton
+      count={task.messages.length}
+      needsYou={Boolean(waiting || task.waiting || openOffer(task))}
+      busy={chat?.state?.status === 'thinking' || chat?.state?.status === 'queued'}
+      onOpen={() => side.setOpen(true)}
+    />
   );
 
   useEffect(() => {
@@ -148,7 +173,7 @@ export function CardDetail({
       <aside
         className={cx(
           'relative flex h-full w-full flex-col bg-[var(--color-surface-1)]',
-          embedded ? 'min-w-0' : 'pk-drawer max-w-[580px] border-l border-white/[0.07]',
+          embedded ? 'min-w-0' : 'pk-drawer max-w-[580px] border-l lg:max-w-[860px] border-white/[0.07]',
         )}
         aria-label={embedded ? `Card #${task.number}` : undefined}
       >
@@ -170,6 +195,7 @@ export function CardDetail({
             </span>
             <span className="text-[11px] text-zinc-600">updated {relativeTime(task.updatedAt)}</span>
             <div className="ml-auto flex gap-1.5">
+              {chatButton}
               <DownloadButton task={task} />
               <MoveButton label="→ Plan" active={task.column === 'plan'} onClick={() => onPatch({ column: 'plan' })} />
               {/* An investigation or a question never writes code, so Implement is not offered. */}
@@ -185,7 +211,13 @@ export function CardDetail({
 
           {/* The card's properties as one even grid: a label over each value.
               Type, agent and worker are fixed while Claude works the card. */}
-          <dl className="mt-3 grid grid-cols-2 gap-x-2 gap-y-2 rounded-lg border border-[var(--color-line)] bg-black/15 p-2 sm:grid-cols-4">
+          <dl
+            className={cx(
+              'mt-3 grid grid-cols-2 gap-x-2 gap-y-2 rounded-lg border border-[var(--color-line)] bg-black/15 p-2 sm:grid-cols-4',
+              // on a phone, text and chat need the room more
+              reading && side.open && !side.beside && 'max-sm:hidden',
+            )}
+          >
             <Property label="Type">
               <TypeSelect value={task.type} locked={running} onChange={(type) => onPatch({ type })} />
             </Property>
@@ -316,8 +348,16 @@ export function CardDetail({
 
           {tab === 'activity' && <ActivityFeed task={task} />}
 
-          {tab === 'chat' && <Conversation task={task} onReply={onReply} />}
+          {tab === 'chat' && conversation}
         </div>
+
+        {/* No room beside the drawer: the chat sits under the text. */}
+        {reading && side.open && !side.beside && (
+          <section aria-label="Chat" className="flex min-h-0 flex-1 flex-col border-t border-[var(--color-line)]">
+            {chatTitle}
+            <div className="min-h-0 flex-1 overflow-y-auto">{conversation}</div>
+          </section>
+        )}
 
         <footer className="flex items-center justify-between border-t border-[var(--color-line)] px-5 py-2.5">
           <span className="font-mono text-[10.5px] text-zinc-700">{task.id}</span>
@@ -337,8 +377,59 @@ export function CardDetail({
   return (
     <div className="fixed inset-0 z-40 flex justify-end" role="dialog" aria-modal="true">
       <div className="pk-scrim absolute inset-0" onClick={onClose} />
+      {reading && side.beside && side.open && (
+        <section
+          aria-label="Chat"
+          className="pk-panel relative my-3 mr-3 flex w-[400px] shrink-0 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[var(--color-surface-1)]"
+        >
+          {chatTitle}
+          <div className="min-h-0 flex-1 overflow-y-auto">{conversation}</div>
+        </section>
+      )}
       {panel}
     </div>
+  );
+}
+
+/** The title of the chat window beside a plan or result. */
+function ChatTitle({ count, onHide }: { count: number; onHide: () => void }) {
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-[var(--color-line)] py-1.5 pr-2 pl-4 text-[12.5px] font-medium text-zinc-300">
+      Chat
+      {count > 0 && <span className="text-[10.5px] text-zinc-600">{count}</span>}
+      <button
+        type="button"
+        onClick={onHide}
+        aria-label="Hide chat"
+        title="Hide chat"
+        className="ml-auto rounded-md p-1.5 text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
+      >
+        <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+/** Opens the chat beside a plan or result. Yellow when Claude needs you; its icon pulses while Claude is answering. */
+function ChatButton({ count, needsYou, busy, onOpen }: { count: number; needsYou: boolean; busy: boolean; onOpen: () => void }) {
+  const label = needsYou ? 'Open chat: Claude is waiting for you' : busy ? 'Open chat: Claude is answering' : 'Open chat';
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={label}
+      title={label}
+      className={cx(
+        'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition',
+        chatButtonTone(needsYou),
+      )}
+    >
+      <SpeechBubble busy={busy} />
+      Chat
+      {count > 0 && <span className="tabular-nums opacity-70">{count}</span>}
+    </button>
   );
 }
 
@@ -949,30 +1040,85 @@ function ActivityFeed({ task }: { task: Task }) {
   );
 }
 
-function Conversation({ task, onReply }: { task: Task; onReply: ReplyFn }) {
-  const [draft, setDraft] = useState('');
+/** What the chat needs to answer directly; see the server's ChatRunner. */
+export interface ChatControls {
+  /** Claude answers messages from this browser right away. */
+  direct: boolean;
+  /** What Claude is doing about this card's chat; null when nothing. */
+  state: ChatState | null;
+  /** The card is queued but no worker is around to take it. */
+  unattended: boolean;
+  onStart: (mode: Mode) => void;
+  onStop: () => void;
+  onRetry: () => void;
+}
+
+/** The buttons under an answer that offers to start work. Once used, they show what was started. */
+function OfferButtons({ task, message, onStart }: { task: Task; message: Message; onStart: (mode: Mode) => void }) {
+  const open = openOffer(task)?.id === message.id;
+  if (!open && !message.offerTaken) return null;
+  const modes: { mode: Mode; label: string }[] = isReadOnlyType(task.type)
+    ? [{ mode: 'plan', label: 'Look into it' }]
+    : [
+        { mode: 'implement', label: 'Implement it' },
+        { mode: 'plan', label: 'Make a plan first' },
+      ];
+  return (
+    <div className="mt-2.5 flex flex-wrap gap-1.5" role="group" aria-label="Start work">
+      {modes.map(({ mode, label }) => (
+        <button
+          key={mode}
+          type="button"
+          disabled={!open}
+          onClick={() => onStart(mode)}
+          className={cx(
+            'rounded-md border px-2.5 py-1.5 text-[12px] font-medium transition',
+            message.offerTaken === mode
+              ? 'border-sky-400/60 bg-sky-500/20 text-sky-100'
+              : open
+                ? 'border-sky-400/35 bg-sky-500/[0.08] text-sky-200 hover:border-sky-400/70 hover:bg-sky-500/20'
+                : 'border-zinc-800 text-zinc-500',
+          )}
+        >
+          {message.offerTaken === mode && <span aria-hidden="true">✓ </span>}
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Conversation({
+  task,
+  onReply,
+  chat,
+  draft,
+  onDraft: setDraft,
+}: {
+  task: Task;
+  onReply: ReplyFn;
+  chat?: ChatControls;
+  draft: string;
+  onDraft: (text: string) => void;
+}) {
   const bottom = useRef<HTMLDivElement>(null);
   const waiting = pendingQuestion(task);
   const byId = new Map(task.messages.map((m) => [m.id, m]));
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [task.messages.length]);
+  }, [task.messages.length, chat?.state?.status]);
 
-  const send = () => {
-    const text = draft.trim();
-    if (!text) return;
-    onReply(text);
-    setDraft('');
-  };
+  const direct = Boolean(chat?.direct) && !waiting && !task.waiting && task.column !== 'in-progress';
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 space-y-3 p-5">
         {!task.messages.length && (
           <p className="text-sm text-zinc-600 italic">
-            When Claude needs a decision it asks here and the card moves to User Input. You can also leave a note at any
-            time — Claude reads the thread before picking the card up.
+            {direct
+              ? 'Ask anything about this card. Claude answers right here, can look at the code, and offers to plan or build it when there is something to do.'
+              : 'When Claude needs a decision it asks here and the card moves to User Input. You can also leave a note at any time — Claude reads the thread before picking the card up.'}
           </p>
         )}
         {task.messages.map((message) => (
@@ -1002,7 +1148,8 @@ function Conversation({ task, onReply }: { task: Task; onReply: ReplyFn }) {
                   </span>
                 )}
               </p>
-              <div className="whitespace-pre-wrap">{message.text}</div>
+              {message.chat ? <Markdown>{message.text}</Markdown> : <div className="whitespace-pre-wrap">{message.text}</div>}
+              {message.offer && chat && <OfferButtons task={task} message={message} onStart={chat.onStart} />}
               {message.withdrawn && <p className="mt-1.5 text-[11.5px] text-zinc-500 italic">{message.withdrawn}</p>}
               {message.options && message.options.length > 0 && (
                 <div className="mt-2.5">
@@ -1016,6 +1163,7 @@ function Conversation({ task, onReply }: { task: Task; onReply: ReplyFn }) {
             </div>
           </div>
         ))}
+        {chat && <ChatStatus state={chat.state} onStop={chat.onStop} onRetry={chat.onRetry} />}
         <div ref={bottom} />
       </div>
 
@@ -1035,28 +1183,18 @@ function Conversation({ task, onReply }: { task: Task; onReply: ReplyFn }) {
             </p>
           )
         )}
-        <div className="flex items-end gap-2">
-          <textarea
-            rows={2}
-            value={draft}
-            placeholder={waiting ? 'Answer Claude…' : 'Leave a note for Claude…'}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-            className="flex-1 resize-none rounded-lg border border-zinc-700 bg-[var(--color-surface-2)] px-3 py-2 text-[13px] text-zinc-100 outline-none focus:border-sky-500 placeholder:text-zinc-600"
-          />
-          <button
-            onClick={send}
-            disabled={!draft.trim()}
-            className="rounded-lg bg-sky-500 px-3 py-2 text-[12px] font-medium text-sky-950 transition hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-600"
-          >
-            Send
-          </button>
-        </div>
+        {chat?.unattended && (
+          <p className="mb-2 text-[11.5px] text-amber-300">
+            The card is queued, but no worker is running. Start <code>/ticketrail-work</code> in Claude Code, or give the
+            card's folder its own session.
+          </p>
+        )}
+        <ChatComposer
+          draft={draft}
+          onDraft={setDraft}
+          onSend={(text) => onReply(text)}
+          placeholder={direct ? 'Message Claude…' : waiting ? 'Answer Claude…' : 'Leave a note for Claude…'}
+        />
       </div>
     </div>
   );

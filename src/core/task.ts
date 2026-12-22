@@ -152,6 +152,21 @@ export interface Message {
   pid?: number;
   /** Set when the question was settled elsewhere (in the terminal) and no longer needs an answer here. */
   withdrawn?: string;
+  /** A direct answer from the board's own chat Claude, not from a worker. */
+  chat?: true;
+  /** This chat answer offers to start work: the chat shows Implement and Plan buttons under it. */
+  offer?: true;
+  /** What the user started from that offer. */
+  offerTaken?: Mode;
+}
+
+/** The Claude Code session that answers a card's chat, and how far it has read. */
+export interface ChatSession {
+  id: string;
+  /** The last message it has seen. */
+  upTo: string | null;
+  /** Fingerprint of the card as it was told, to notice edits. */
+  card: string;
 }
 
 /**
@@ -258,6 +273,8 @@ export interface Task {
   attachments: Attachment[];
   activity: ActivityEntry[];
   messages: Message[];
+  /** The session behind the chat's direct answers; null before the first one. */
+  chatSession: ChatSession | null;
   /** Set while Claude waits in its terminal for something only the terminal can give. */
   waiting: TerminalWait | null;
   createdAt: string;
@@ -369,9 +386,13 @@ export function normalizeTask(raw: any, fallbackId: string): Task {
             ...(typeof m?.tool === 'string' && m.tool ? { tool: m.tool } : {}),
             ...(Number.isInteger(m?.pid) && m.pid > 0 ? { pid: m.pid } : {}),
             ...(typeof m?.withdrawn === 'string' && m.withdrawn ? { withdrawn: m.withdrawn } : {}),
+            ...(m?.chat === true ? { chat: true as const } : {}),
+            ...(m?.offer === true ? { offer: true as const } : {}),
+            ...(m?.offerTaken === 'plan' || m?.offerTaken === 'implement' ? { offerTaken: m.offerTaken } : {}),
           };
         })
       : [],
+    chatSession: normalizeChatSession(raw?.chatSession),
     // only meaningful while the card sits on User Input; any move away ends it
     waiting: isColumn(raw?.column) && raw.column === 'user-input' ? normalizeWaiting(raw?.waiting, created) : null,
     createdAt: created,
@@ -399,6 +420,17 @@ export function normalizeOptions(values: unknown): QuestionOption[] {
     if (out.length === MAX_OPTIONS) break;
   }
   return out;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function normalizeChatSession(raw: any): ChatSession | null {
+  if (typeof raw?.id !== 'string' || !UUID.test(raw.id)) return null;
+  return {
+    id: raw.id,
+    upTo: typeof raw.upTo === 'string' ? raw.upTo : null,
+    card: typeof raw.card === 'string' ? raw.card : '',
+  };
 }
 
 function normalizeWaiting(raw: any, fallbackAt: string): TerminalWait | null {
@@ -449,6 +481,28 @@ export function pendingQuestion(task: Task): Message | null {
     return task.messages.find((q) => q.group === m.group && isOpen(q)) ?? m;
   }
   return null;
+}
+
+/**
+ * The chat offer the user can still take up: on Claude's latest message, not
+ * taken yet, and made after the card's last run began -- a run in between has
+ * overtaken it. Nothing to start while the card is being worked or blocked.
+ */
+export function openOffer(task: Task): Message | null {
+  if (task.column === 'in-progress' || task.waiting || pendingQuestion(task)) return null;
+  const last = task.messages.findLast((m) => m.role === 'claude');
+  if (!last?.offer || last.offerTaken) return null;
+  return task.startedAt && task.startedAt > last.at ? null : last;
+}
+
+/**
+ * User messages the chat still owes an answer: everything the user wrote after
+ * `after` (else after the chat's last answer) that did not answer a question.
+ */
+export function unansweredMessages(task: Task, after?: string | null): Message[] {
+  const answers = new Set(task.messages.map((m) => m.answeredBy).filter(Boolean));
+  const from = after ? task.messages.findIndex((m) => m.id === after) : task.messages.findLastIndex((m) => m.chat);
+  return task.messages.slice(from + 1).filter((m) => m.role === 'user' && !answers.has(m.id));
 }
 
 /** The card needs the user: an open question, or Claude waiting in its terminal. */

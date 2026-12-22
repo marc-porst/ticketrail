@@ -1,0 +1,59 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BoardChat } from '../web/src/components/BoardChat.tsx';
+import { normalizeTask } from '../src/core/task.ts';
+import type { BoardMessage } from '../src/core/board-chat.ts';
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+});
+afterEach(cleanup);
+
+const at = '2026-12-22T10:00:00.000Z';
+const idea = { title: 'Dark mode', description: 'Add it', type: 'feature' as const, created: null as string | null };
+
+function show(messages: BoardMessage[]) {
+  const on = {
+    onDraft: vi.fn(),
+    onSend: vi.fn(),
+    onStop: vi.fn(),
+    onRetry: vi.fn(),
+    onCreate: vi.fn(() => Promise.resolve()),
+    onOpenCard: vi.fn(),
+    onClear: vi.fn(),
+    onClose: vi.fn(),
+  };
+  const task = normalizeTask({ id: 't9', number: 9, title: 'Dark mode' }, 't9');
+  render(<BoardChat messages={messages} state={null} tasks={[task]} draft="What is open?" {...on} />);
+  return on;
+}
+
+describe('board chat window', () => {
+  it('sends on Enter and closes on Escape', () => {
+    const on = show([]);
+    const box = screen.getByPlaceholderText('Ask about the board…');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(on.onSend).toHaveBeenCalledWith('What is open?');
+    fireEvent.keyDown(box, { key: 'Escape' });
+    expect(on.onClose).toHaveBeenCalled();
+  });
+
+  it('creates a suggested card on a click, and links to it afterwards', async () => {
+    const on = show([
+      { id: 'm1', at, role: 'claude', text: 'Two ideas', cards: [idea, { ...idea, title: 'Night mode', created: 't9' }] },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Create a card' }));
+    expect(on.onCreate).toHaveBeenCalledWith('m1', 0);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Create a card' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: /Open #9/ }));
+    expect(on.onOpenCard).toHaveBeenCalledWith('t9');
+  });
+
+  it('asks before it deletes the conversation', () => {
+    const on = show([{ id: 'm1', at, role: 'user', text: 'Hi' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
+    expect(on.onClear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete it' }));
+    expect(on.onClear).toHaveBeenCalled();
+  });
+});

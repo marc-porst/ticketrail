@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -13,8 +13,11 @@ import {
 import { ColumnView } from './components/ColumnView.tsx';
 import { CardFace } from './components/Card.tsx';
 import { CardDetail } from './components/CardDetail.tsx';
+import { BoardChat, BoardChatButton } from './components/BoardChat.tsx';
 import { apiFor } from './lib/api.ts';
 import { useBoard } from './lib/useBoard.ts';
+import { useBoardChat } from './lib/useBoardChat.ts';
+import { nobodyToWork } from './lib/workers.ts';
 import { useProjects, useSelectedProject } from './lib/useProjects.ts';
 import { ProjectPicker } from './components/ProjectPicker.tsx';
 import { Settings } from './components/Settings.tsx';
@@ -56,6 +59,7 @@ export default function App() {
   // Board-wide, so everyone opening this board gets the same alerts.
   const [settings, setSettings] = useState<NotificationSettings>({ sound: true, desktop: true, onStart: false });
   const [keepSessions, setKeepSessions] = useState(true);
+  const [chatReplies, setChatReplies] = useState(true);
   const announce = useCallback(
     (kind: ChangeKind, task: Task) => {
       if (kind === 'started' && !settings.onStart) return;
@@ -206,6 +210,14 @@ export default function App() {
   useEffect(() => {
     if (typeof snapshot?.keepSessions === 'boolean') setKeepSessions(snapshot.keepSessions);
   }, [snapshot?.keepSessions]);
+  useEffect(() => {
+    if (typeof snapshot?.chatReplies === 'boolean') setChatReplies(snapshot.chatReplies);
+  }, [snapshot?.chatReplies]);
+
+  const boardChat = useBoardChat(selected, snapshot?.boardChat ?? []);
+  const boardChatState = snapshot?.chat?.find((c) => c.task === 'board') ?? null;
+  // only where Claude would answer: it runs on the machine serving the board, and can be turned off
+  const boardChatHere = chatReplies && snapshot?.chatLocal === true && Array.isArray(snapshot.boardChat);
 
   // A browser will not play a sound before the page has been interacted with.
   useEffect(() => {
@@ -319,6 +331,15 @@ export default function App() {
       onClose={onClose}
       onPatch={(changes) => void run(() => api!.patch(task.id, changes).then((t) => (refresh(), t)))}
       onReply={(text, answer) => void run(() => api!.reply(task.id, text, answer).then((t) => (refresh(), t)))}
+      chat={{
+        // an older server sends no chatLocal: messages are notes there
+        direct: chatReplies && snapshot?.chatLocal === true,
+        state: snapshot?.chat?.find((c) => c.task === task.id) ?? null,
+        unattended: nobodyToWork(task, folders, snapshot?.workers, snapshot?.tasks ?? []),
+        onStart: (mode) => void run(() => api!.startFromChat(task.id, mode).then((t) => (refresh(), t))),
+        onStop: () => void run(() => api!.stopChat(task.id)),
+        onRetry: () => void run(() => api!.retryChat(task.id)),
+      }}
       onUpload={async (files) => {
         for (const file of files) await run(() => api!.upload(task.id, file));
       }}
@@ -563,6 +584,11 @@ export default function App() {
               setKeepSessions(on);
               void run(() => api!.saveKeepSessions(on));
             }}
+            chatReplies={chatReplies}
+            onChatRepliesChange={(on) => {
+              setChatReplies(on);
+              void run(() => api!.saveChatReplies(on));
+            }}
           />
           <WorkerIndicator
             connection={connection}
@@ -613,6 +639,7 @@ export default function App() {
         </div>
       )}
 
+      <div className="relative flex min-h-0 flex-1">
       <DndContext
         sensors={sensors}
         collisionDetection={pointerWithin}
@@ -627,7 +654,11 @@ export default function App() {
           pause(false);
         }}
       >
-        <main className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-5 pt-3 pb-4">
+        <main
+          className="flex min-h-0 min-w-0 flex-1 gap-3 overflow-x-auto px-5 pt-3 pb-4"
+          // room to scroll a lane's last card clear of the chat button
+          style={boardChatHere ? ({ '--lane-end': '3.75rem' } as CSSProperties) : undefined}
+        >
           {snapshot.columns.map((meta) => (
             <ColumnView
               key={meta.id}
@@ -665,6 +696,36 @@ export default function App() {
           ) : null}
         </DragOverlay>
       </DndContext>
+
+      {boardChatHere && !boardChat.open && (
+        <BoardChatButton
+          unread={boardChat.unread}
+          busy={boardChatState?.status === 'thinking' || boardChatState?.status === 'queued'}
+          onClick={() => boardChat.setOpen(true)}
+        />
+      )}
+      {boardChatHere && boardChat.open && api && (
+        <BoardChat
+          key={selected}
+          messages={snapshot.boardChat ?? []}
+          state={boardChatState}
+          tasks={snapshot.tasks}
+          draft={boardChat.draft}
+          onDraft={boardChat.setDraft}
+          onSend={(text) =>
+            // nothing typed is lost when the message could not be sent
+            void run(() => api.sayToBoard(text)).then((sent) => sent || boardChat.setDraft(text))
+          }
+          onStop={() => void run(() => api.stopBoardChat())}
+          onRetry={() => void run(() => api.retryBoardChat())}
+          onCreate={(message, index) => run(() => api.createFromBoardChat(message, index).then((t) => (refresh(), t)))}
+          onOpenCard={setOpenId}
+          onClear={() => void run(() => api.clearBoardChat())}
+          onClose={() => boardChat.setOpen(false)}
+          focus={boardChat.opened}
+        />
+      )}
+      </div>
 
       {foldersOpen && (
         <FoldersModal

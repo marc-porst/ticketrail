@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFor } from './api.ts';
 import { normalizeFolders, normalizeTask } from './types.ts';
 import { describeChange, type ChangeKind } from './changes.ts';
-import type { BoardSnapshot, Task, WorkerPresence } from './types.ts';
+import type { BoardMessage, BoardSnapshot, ChatState, Task, WorkerPresence } from './types.ts';
 
 export type Connection = 'connecting' | 'live' | 'offline';
 
@@ -63,6 +63,16 @@ export function useBoard(projectId: string | null, onChange?: (kind: ChangeKind,
       setSnapshot((current) => (current ? { ...current, workers } : current));
     });
 
+    source.addEventListener('chat', (event) => {
+      const chat = JSON.parse((event as MessageEvent).data) as ChatState[];
+      setSnapshot((current) => (current ? { ...current, chat } : current));
+    });
+
+    source.addEventListener('board-chat', (event) => {
+      const boardChat = JSON.parse((event as MessageEvent).data) as BoardMessage[];
+      setSnapshot((current) => (current ? { ...current, boardChat } : current));
+    });
+
     source.addEventListener('board', (event) => {
       const parsed = JSON.parse((event as MessageEvent).data) as
         | { type: 'created' | 'updated'; id: string; task: Task }
@@ -111,6 +121,8 @@ export function useBoard(projectId: string | null, onChange?: (kind: ChangeKind,
               ? {
                   ...current,
                   folders: normalizeFolders(fresh.folders ?? []),
+                  chat: fresh.chat,
+                  boardChat: fresh.boardChat,
                   tasks: (fresh.tasks ?? []).map((t) => normalizeTask(t, t.id)),
                 }
               : current,

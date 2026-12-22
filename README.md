@@ -45,7 +45,7 @@ Think of it as sticky notes on a wall, except one colleague at the wall never ge
 writes a note back on every card when it's done. 🗒️➡️🤖➡️✅
 
 <p align="center">
-  <img src="docs/images/guide-board.png" alt="The board: seven columns from Backlog to Done, each holding cards" width="100%">
+  <img src="docs/images/guide-board.png" alt="The board: seven columns from Backlog to Done, each holding cards, and a blue Chat button at the bottom right" width="100%">
   <br><sub><i>A board for a small recipe app. Every card is one wish; the columns show how far along it is.</i></sub>
 </p>
 
@@ -82,13 +82,69 @@ When Claude has planned a card, it lands in **Planned**. Click it to read the pl
 change, in which steps, and how to tell that it works.
 
 <p align="center">
-  <img src="docs/images/guide-plan.png" alt="A card's Plan tab with headings The idea, Steps and How we will know it works" width="480">
+  <img src="docs/images/guide-plan.png" alt="A card's Plan tab with headings The idea, Steps and How we will know it works, and a blue Chat button at the top" width="640">
 </p>
 
 - **Happy with it?** Drag the card to **Implement** (or press **→ Implement**). Claude builds
   exactly what the plan says.
-- **Want something different?** Press **Edit** and change the plan yourself, or write in the
-  card's **Chat** what you'd like changed, then send it back to **Plan**.
+- **Want something different?** Press **Edit** and change the plan yourself, or say in the
+  card's **Chat** (the blue button at the top) what you'd like changed. Claude answers and offers to
+  plan it again.
+
+### Talking to Claude on a card 💬
+
+Every card has a **Chat**. Write a message and press **Send**: Claude answers right there, usually
+within seconds. You don't have to move the card first, and you don't need a terminal for it.
+
+Ask how something works, what a change would involve, or what you'd like different about a plan or a
+result. Claude can look at your project to answer, but it can't change anything from the chat.
+
+When there is something to do, Claude offers it with two buttons:
+- **Implement it** sends the card to **Implement**.
+- **Make a plan first** sends it to **Plan**, so you can check the plan before anything is built.
+
+<p align="center">
+  <img src="docs/images/guide-card-chat.png" alt="The chat window beside a card's plan: a question, Claude's answer, and the buttons Implement it and Make a plan first" width="100%">
+  <br><sub><i>A question about a plan, answered right beside it.</i></sub>
+</p>
+
+You don't have to leave a plan or a result to talk about it: on the **Plan** and **Result** tabs the
+chat sits in its own window beside the card (on a small screen, underneath). Close it with **✕** and
+open it again with the blue **Chat** button at the top of the card; the board remembers your choice.
+The button's icon pulses while Claude is answering, and the button turns yellow when Claude is waiting
+for you. It's the same conversation as on the **Chat** tab.
+
+Typing "yes, build it" works too. Whoever works the card reads your chat first.
+
+> 💡 Good to know
+> - While Claude is **working** on the card, your message goes to that Claude, which reads it at its
+>   next step. There is no instant answer then.
+> - Planning and building still need a worker: `/ticketrail-work`, or a folder
+>   [with its own session](#a-folder-with-its-own-session-no-terminal-needed-). If nobody is there to
+>   take the card, the chat tells you.
+> - Every answer is a short Claude run on your account. Prefer plain notes? Turn off **Claude answers
+>   in the chat** in Settings ⚙️.
+
+### Asking about the whole board 💬
+
+The blue **Chat** button at the bottom right of the board opens a chat that belongs to no card. It is a
+window over the lanes: drag it by its title bar, and pull any edge or corner to resize it. This browser
+remembers where you put it and how big it was. (On a phone it fills the screen.) Ask things like:
+- "What is still open?"
+- "Which cards touch the PDF export?"
+- "What should I do next?"
+
+Claude knows every card with its lane, plan and result, and can read your project. It can't change
+anything. When something should be built that no card covers yet, it suggests one. Press **Create a
+card** and it lands in **Backlog**; nothing is created before you click.
+
+<p align="center">
+  <img src="docs/images/guide-board-chat.png" alt="The board with the Board chat window open: Claude lists what is waiting for you, and suggests a new card with a Create a card button" width="100%">
+  <br><sub><i>The board chat: what needs you right now, and a suggested card that is one click away.</i></sub>
+</p>
+
+It's one ongoing conversation per board. **Start over** deletes it and begins a new one. The button
+turns yellow when Claude has answered while the chat was closed.
 
 ### When Claude asks you something ✋
 
@@ -96,12 +152,12 @@ Sometimes there is a decision only you can make. The card moves to **User Input*
 yellow, and a badge at the top of the board says **"1 waiting on you"**.
 
 <p align="center">
-  <img src="docs/images/guide-question.png" alt="A card's Chat tab showing Claude's question and a box to type the answer" width="480">
+  <img src="docs/images/guide-question.png" alt="A card's Chat tab showing Claude's question with three answers as buttons, and a box to type your own" width="640">
 </p>
 
-Open the card, type your answer in the **Chat**, and press **Send**. That's it. Claude reads
-it and carries on by itself. When Claude offers choices, they show up as buttons, right on the
-card and in the chat: one click answers.
+When Claude offers choices, they show up as buttons, on the board and in the card's **Chat**: one
+click answers. Or open the card, type your answer in your own words, and press **Send**. Claude
+reads it and carries on by itself.
 
 When Claude needs your permission, say to run a command, the card asks you too: **Allow** or
 **Deny**. Deny on the card, and Claude skips that step and carries on with the card. Write a reason
@@ -115,7 +171,7 @@ While a card is *In Progress*, its **Activity** tab fills up step by step. You c
 Claude did, and when.
 
 <p align="center">
-  <img src="docs/images/guide-working.png" alt="A card's Activity tab listing each step with a time" width="480">
+  <img src="docs/images/guide-working.png" alt="A card's Activity tab listing each step with a time" width="640">
 </p>
 
 Want to see everything, the way the worker's terminal shows it? Open the **Session** tab. It
@@ -125,14 +181,14 @@ up to read and a *Jump to latest* button brings you back. If the card went to an
 agent's own steps appear indented under it.
 
 <p align="center">
-  <img src="docs/images/guide-session.png" alt="A card's Session tab: Claude's message, Read and Edit steps, and a failing test run opened in red" width="480">
+  <img src="docs/images/guide-session.png" alt="A card's Session tab: Claude's message, Read and Edit steps, and a failing test run opened in red" width="640">
 </p>
 
 Every run is kept: the latest one is always shown, and the runs before it are listed underneath,
 collapsed, like earlier results.
 
 <p align="center">
-  <img src="docs/images/guide-session-history.png" alt="The end of the Session tab: the last steps, a Live marker, and Earlier sessions with Run 1 · Plan collapsed" width="480">
+  <img src="docs/images/guide-session-history.png" alt="The end of the Session tab: the last steps, a Live marker, and Earlier sessions with Run 1 · Plan collapsed" width="640">
 </p>
 
 **Clear session** at the top of the tab removes a card's sessions once its run has finished. To stop
@@ -148,10 +204,10 @@ Finished cards land in **Done**. The **Result** tab says, in plain words, what c
 it was checked.
 
 <p align="center">
-  <img src="docs/images/guide-result.png" alt="A card's Result tab with What changed and How it was checked" width="480">
+  <img src="docs/images/guide-result.png" alt="A card's Result tab with What changed and How it was checked" width="640">
 </p>
 
-Not quite right? Write what's missing in the **Chat** and drag the card back to **Implement**.
+Not quite right? Say what's missing in the **Chat** and press **Implement it** under Claude's answer.
 The earlier result is kept further down, so nothing gets lost.
 
 ### Cards that belong together 🔗
@@ -180,6 +236,8 @@ On the map you can:
 
 ### Handy extras 🎁
 
+- 💬 **Board chat:** the blue **Chat** button at the bottom right answers questions about
+  [the whole board](#asking-about-the-whole-board-).
 - 🔎 **Search:** press <kbd>/</kbd> and type a word to find any card.
 - 🗑️ **Delete a card:** **Delete card** at the bottom of a card. It asks first, because deleting
   can't be undone, and tells you which cards will lose their link to it. Tick *Don't show this
@@ -361,7 +419,7 @@ you like and save with <kbd>⌘</kbd>+<kbd>S</kbd>.
 agent. A little 👤 with the agent's name now shows on the card on the board.
 
 <p align="center">
-  <img src="docs/images/guide-card-agent.png" alt="A card's top area with the Agent field set to reviewer" width="480">
+  <img src="docs/images/guide-card-agent.png" alt="A card's top area with the Agent field set to reviewer" width="640">
 </p>
 
 **Step 5: drag the card to _Plan_ or _Implement_** as usual. Claude hands it to the specialist,
@@ -419,7 +477,7 @@ Already in a card? You can do the same in its **Folder** box:
 - **New folder:** choose **New folder…**, type a name, tick **Own session** and press **Add**.
 
 <p align="center">
-  <img src="docs/images/guide-folder-session.png" alt="A card's Folder box with the folder Backend selected and Own session ticked; the Worker box shows Backend's session" width="580">
+  <img src="docs/images/guide-folder-session.png" alt="A card's Folder box with the folder Backend selected and Own session ticked; the Worker box shows Backend's session" width="640">
 </p>
 
 The switch belongs to the **folder**, not to the one card, so it applies to all the folder's cards.
@@ -643,6 +701,24 @@ takes the question off the card when the tool runs (`PostToolUse`), the user typ
 (`UserPromptSubmit`), or the hook itself is ended, so no button is left that nothing listens to.
 A turn that ended mid-card (`idle_prompt`) moves the card to **User Input** with a "waiting in the
 terminal" note, and it moves back once Claude carries on.
+
+A chat message that answers no question gets a **direct answer**. The board server runs
+`claude -p --tools Read,Grep,Glob` in the project (read-only, no MCP servers) and stores the reply as
+a message marked `chat`. One Claude session per card (`chatSession`) is resumed for each message, so
+it remembers the conversation and is told only what is new. A reply can carry an `offer`, which the
+board shows as buttons. A typed go-ahead moves the card only if Claude's previous message made that
+offer. A board runs at most two answers at once and gives one up after three minutes. A card In
+Progress or waiting on a question gets no direct answer: its message goes to the worker. Neither
+does a message from another machine, since answering runs Claude Code on the one serving the board.
+`chatReplies: false` in `config.json` (or the Settings switch) turns it all off. When a card is
+claimed with chat messages newer than its plan or result, `next` tells the worker they take
+precedence.
+
+The **board chat** (bottom right) uses the same runner, with one session for the whole board. Claude gets an
+overview of every card and the path of each card's file, and answers with `{reply, cards}`; each entry
+in `cards` becomes a **Create a card** button. The conversation is kept in
+`.ticketrail/.runtime/board-chat.json`, which is not committed, so it stays on this machine. It is shown
+only in browsers on the machine serving the board, and only while `chatReplies` is on.
 
 The hooks are written per machine and point at the installed CLI by its absolute path, so they
 work however Ticketrail is installed (from a checkout, as a project dependency, or globally).
@@ -1064,6 +1140,8 @@ lock, after removing every link to it; see [Deleting a card](#deleting-a-card).
 Every write goes through a `mkdir`-based lock and lands via `rename`, so the board stays
 consistent when Claude and the browser act at the same moment. `next` claims a card under
 that same lock, so two worker sessions never get the same one.
+
+The chat's direct answers are ordinary entries in `messages`, with `chat`, `offer` and `offerTaken`.
 
 Each card's Session tab data lives in two places. The card file holds a pointer: `session` (the
 current run's transcript and byte range) and `sessionHistory` (earlier runs). The saved copies of

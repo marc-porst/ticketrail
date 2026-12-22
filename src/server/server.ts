@@ -2,7 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../core/store.ts';
+import { Store, type BoardConfig } from '../core/store.ts';
 import {
   addProject,
   describeProject,
@@ -28,6 +28,8 @@ import { sendSavedSession, sendSession, streamSession } from './session.ts';
 import { streamToFile } from './upload.ts';
 import { resolveWebRoot, serveStatic } from './static.ts';
 import { FolderRunner, type FolderRunnerOptions } from './folder-runner.ts';
+import { BoardChat } from '../core/board-chat.ts';
+import { BOARD_CHAT, ChatRunner, type ChatRunnerOptions } from './chat-runner.ts';
 
 export interface ServerHandle {
   port: number;
@@ -35,7 +37,13 @@ export interface ServerHandle {
   close(): Promise<void>;
 }
 
-function snapshot(store: Store, runner?: FolderRunner | null) {
+/** The settings the browser may see and change. */
+function settingsOf(config: BoardConfig) {
+  const { title, notifications, keepSessions, chatReplies } = config;
+  return { title, notifications, keepSessions, chatReplies };
+}
+
+function snapshot(store: Store, runner?: FolderRunner | null, chat?: ChatRunner | null) {
   return {
     title: store.projectName(),
     project: {
@@ -46,6 +54,9 @@ function snapshot(store: Store, runner?: FolderRunner | null) {
     },
     settings: store.config().notifications,
     keepSessions: store.config().keepSessions,
+    chatReplies: store.config().chatReplies,
+    chat: chat?.states() ?? [],
+    boardChat: new BoardChat(store).read().messages,
     columns: COLUMNS.map((id) => ({ id, label: COLUMN_LABELS[id], hint: COLUMN_HINTS[id] })),
     folders: store.folders(),
     tasks: store.list(),
@@ -84,6 +95,10 @@ function isLoopback(req: IncomingMessage): boolean {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
 }
 
+function refuseRemoteChat(res: ServerResponse): void {
+  sendJson(res, 403, { error: 'Chat answers run Claude Code on the machine serving the board. Ask from a browser there.' });
+}
+
 function refuseRemoteSession(res: ServerResponse): void {
   sendJson(res, 403, {
     error: 'A folder session runs Claude Code on the machine serving the board. Turn it on from a browser on that machine.',
@@ -92,7 +107,7 @@ function refuseRemoteSession(res: ServerResponse): void {
 
 export async function startServer(
   store: Store,
-  options: { port?: number; host?: string; folderRunner?: FolderRunnerOptions | false } = {},
+  options: { port?: number; host?: string; folderRunner?: FolderRunnerOptions | false; chat?: ChatRunnerOptions } = {},
 ): Promise<ServerHandle> {
   const config = store.config();
   const port = options.port ?? config.port;
@@ -106,6 +121,8 @@ export async function startServer(
   const presencePolls = new Map<string, NodeJS.Timeout>();
   /** One folder runner per board: it starts the sessions of folders that have their own. */
   const runners = new Map<string, FolderRunner>();
+  /** One chat runner per board, made when somebody first writes in a chat. */
+  const chats = new Map<string, ChatRunner>();
   const tickTimers = new Map<string, NodeJS.Timeout>();
 
   const runnerFor = (id: string, target: Store): FolderRunner | null => {
@@ -123,7 +140,28 @@ export async function startServer(
     return runner;
   };
 
-  const snap = (target: Store) => snapshot(target, runners.get(projectId(target.root)));
+  const tellBoardChat = (target: Store) =>
+    hub.broadcastBoardChat(projectId(target.root), new BoardChat(target).read().messages);
+
+  const chatFor = (target: Store): ChatRunner => {
+    const id = projectId(target.root);
+    let chat = chats.get(id);
+    if (!chat) {
+      chat = new ChatRunner(target, {
+        ...options.chat,
+        onChange: () => hub.broadcastChat(id, chats.get(id)?.states() ?? []),
+        onBoardReply: () => tellBoardChat(target),
+      });
+      chats.set(id, chat);
+    }
+    return chat;
+  };
+
+  /** `chatLocal`: whether a message from this browser gets a direct answer, which runs Claude on this machine. */
+  const snap = (target: Store, req: IncomingMessage) => {
+    const id = projectId(target.root);
+    return { ...snapshot(target, runners.get(id), chats.get(id)), chatLocal: isLoopback(req) };
+  };
 
   /** A board needs a runner (and with it a watcher) only once it has a folder with its own session. */
   const ensureRunner = (id: string, target: Store): void => {
@@ -273,13 +311,13 @@ export async function startServer(
     sendJson(res, 200, { removed: { id: record.id, path: record.path } });
   });
 
-  router.get('/api/projects/:pid/board', board((s, { res }) => sendJson(res, 200, snap(s))));
+  router.get('/api/projects/:pid/board', board((s, { req, res }) => sendJson(res, 200, snap(s, req))));
 
   router.get(
     '/api/projects/:pid/settings',
     board((s, { res }) => {
       const config = s.config();
-      sendJson(res, 200, { title: config.title, notifications: config.notifications, keepSessions: config.keepSessions });
+      sendJson(res, 200, settingsOf(config));
     }),
   );
 
@@ -293,17 +331,18 @@ export async function startServer(
         if (typeof body?.notifications?.[flag] === 'boolean') notifications[flag] = body.notifications[flag];
       }
       const keepSessions = typeof body?.keepSessions === 'boolean' ? body.keepSessions : undefined;
-      const config = s.updateSettings({ title: body.title, notifications, keepSessions });
-      sendJson(res, 200, { title: config.title, notifications: config.notifications, keepSessions: config.keepSessions });
+      const chatReplies = typeof body?.chatReplies === 'boolean' ? body.chatReplies : undefined;
+      const config = s.updateSettings({ title: body.title, notifications, keepSessions, chatReplies });
+      sendJson(res, 200, settingsOf(config));
     }),
   );
 
   router.get(
     '/api/projects/:pid/events',
-    board((s, { res, params }) => {
+    board((s, { req, res, params }) => {
       const id = params.pid ?? defaultId;
       watch(id, s);
-      hub.attach(id, res, snap(s));
+      hub.attach(id, res, snap(s, req));
     }),
   );
 
@@ -516,7 +555,7 @@ export async function startServer(
         return sendJson(res, 400, { error: 'A message needs text' });
       }
       const role = body.role === 'claude' ? 'claude' : 'user';
-      const { task } = s.message(params.id, body.text.trim(), role, {
+      const { task, message } = s.message(params.id, body.text.trim(), role, {
         // the question a click on one of its options answers, and which options were picked
         ...(role === 'user' && typeof body.answers === 'string' ? { answers: body.answers } : {}),
         ...(role === 'user' && Array.isArray(body.choices)
@@ -524,6 +563,79 @@ export async function startServer(
           : {}),
       });
       sendJson(res, 201, task);
+      // An answer to a question goes to the Claude that asked it. Anything else gets a direct
+      // reply, which runs Claude here, so only for a browser on this machine.
+      const answered = task.messages.some((m) => m.answeredBy === message.id);
+      if (role === 'user' && !answered && isLoopback(req)) chatFor(s).ask(task.id);
+    }),
+  );
+
+  /** The buttons under a chat offer: send the card to Plan or Implement. */
+  router.post(
+    '/api/projects/:pid/tasks/:id/chat/start',
+    board(async (s, { req, res, params }) => {
+      const { mode } = await readJsonBody(req);
+      if (mode !== 'plan' && mode !== 'implement') return sendJson(res, 400, { error: '"mode" must be plan or implement' });
+      sendJson(res, 200, s.startFromChat(params.id, mode));
+    }),
+  );
+  router.post(
+    '/api/projects/:pid/tasks/:id/chat/stop',
+    board((s, { res, params }) => sendJson(res, 200, { stopped: chatFor(s).stop(params.id) })),
+  );
+  router.post(
+    '/api/projects/:pid/tasks/:id/chat/retry',
+    board((s, { req, res, params }) => {
+      if (!isLoopback(req)) return refuseRemoteChat(res);
+      sendJson(res, 200, { asked: chatFor(s).ask(params.id) });
+    }),
+  );
+
+  /** The chat about the whole board. Every message in it runs Claude here, so it is for browsers on this machine. */
+  router.post(
+    '/api/projects/:pid/chat/messages',
+    board(async (s, { req, res }) => {
+      if (!isLoopback(req)) return refuseRemoteChat(res);
+      const { text } = await readJsonBody(req);
+      if (typeof text !== 'string' || !text.trim()) return sendJson(res, 400, { error: 'A message needs text' });
+      if (!s.config().chatReplies) return sendJson(res, 409, { error: 'Claude\'s chat answers are turned off in the settings.' });
+      const message = new BoardChat(s).say(text.trim());
+      tellBoardChat(s);
+      sendJson(res, 201, message);
+      chatFor(s).ask(BOARD_CHAT);
+    }),
+  );
+  router.post(
+    '/api/projects/:pid/chat/stop',
+    board((s, { res }) => sendJson(res, 200, { stopped: chatFor(s).stop(BOARD_CHAT) })),
+  );
+  router.post(
+    '/api/projects/:pid/chat/retry',
+    board((s, { req, res }) => {
+      if (!isLoopback(req)) return refuseRemoteChat(res);
+      sendJson(res, 200, { asked: chatFor(s).ask(BOARD_CHAT) });
+    }),
+  );
+  /** Create one of the cards Claude suggested. */
+  router.post(
+    '/api/projects/:pid/chat/cards',
+    board(async (s, { req, res }) => {
+      const { message, index } = await readJsonBody(req);
+      if (typeof message !== 'string' || !Number.isInteger(index)) return sendJson(res, 400, { error: '"message" and "index" are needed' });
+      const task = new BoardChat(s).createCard(message, index);
+      tellBoardChat(s);
+      sendJson(res, 201, task);
+    }),
+  );
+  /** Start the conversation over. */
+  router.delete(
+    '/api/projects/:pid/chat',
+    board((s, { req, res }) => {
+      if (!isLoopback(req)) return refuseRemoteChat(res);
+      chatFor(s).stop(BOARD_CHAT);
+      new BoardChat(s).clear();
+      tellBoardChat(s);
+      sendJson(res, 200, { cleared: true });
     }),
   );
 
@@ -585,12 +697,12 @@ export async function startServer(
 
   // Aliases for the project this server was started in, so a page left open
   // from before projects existed keeps working.
-  router.get('/api/board', board((s, { res }) => sendJson(res, 200, snap(s))));
+  router.get('/api/board', board((s, { req, res }) => sendJson(res, 200, snap(s, req))));
   router.get(
     '/api/events',
-    board((s, { res }) => {
+    board((s, { req, res }) => {
       watch(defaultId, s);
-      hub.attach(defaultId, res, snap(s));
+      hub.attach(defaultId, res, snap(s, req));
     }),
   );
 
@@ -659,8 +771,9 @@ export async function startServer(
     for (const timer of tickTimers.values()) clearTimeout(timer);
     tickTimers.clear();
     // stop folder sessions first: their cards go back to their lanes while the board is still there
-    await Promise.all([...runners.values()].map((r) => r.close()));
+    await Promise.all([...runners.values(), ...chats.values()].map((r) => r.close()));
     runners.clear();
+    chats.clear();
     for (const watcher of watchers.values()) await watcher.stop();
     watchers.clear();
     for (const poll of presencePolls.values()) clearInterval(poll);

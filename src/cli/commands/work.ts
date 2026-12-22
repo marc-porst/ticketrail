@@ -263,6 +263,25 @@ function delegationFor(task: Task, agentPath: string): string {
  * whichever queue it was dragged into.
  */
 function guidanceFor(task: Task): string {
+  return finishFor(task) + chatNote(task);
+}
+
+/**
+ * The chat often says what this run is really about: a card sent back after a
+ * plan or a result carries the user's follow-up there, not in the old plan.
+ */
+function chatNote(task: Task): string {
+  const ended = task.activity.findLast((a) => a.kind === 'status' && (a.text === 'Done.' || a.text === 'Plan ready for review.'));
+  const recent = task.messages.filter((m) => m.role === 'user' && (!ended || m.at > ended.at)).length;
+  if (!recent) return '';
+  const since = ended ? ` since the last ${ended.text === 'Done.' ? 'result' : 'plan'}` : '';
+  return (
+    ` The user wrote ${recent} chat message(s)${since}: read task.messages first, including the answers marked "chat". ` +
+    'Where they differ from the plan or description, the user\'s messages win.'
+  );
+}
+
+function finishFor(task: Task): string {
   if (task.type === 'investigation') {
     return (
       'This is an Investigation card. Research the codebase and write your findings into the plan. ' +

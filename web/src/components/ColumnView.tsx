@@ -169,7 +169,7 @@ export function ColumnView({
       <div
         ref={setNodeRef}
         className={cx(
-          'mx-1.5 mb-1.5 flex min-h-0 flex-1 flex-col overflow-y-auto rounded-xl p-1.5 transition-colors duration-200',
+          'mx-1.5 mb-1.5 flex min-h-0 flex-1 flex-col overflow-y-auto rounded-xl p-1.5 pb-[var(--lane-end,0.375rem)] transition-colors duration-200',
           compact ? 'gap-1' : 'gap-2',
           isOver ? 'bg-sky-400/[0.05] outline outline-dashed outline-sky-400/40' : 'bg-transparent',
         )}
