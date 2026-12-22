@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { FOLDER_TONE, cx, mergeRefs } from '../lib/ui.ts';
 import { folderDragId, folderDropId } from '../lib/drop.ts';
-import { needsUser, type Column, type Folder, type Task } from '../lib/types.ts';
+import { folderWorkerName, needsUser, type Column, type Folder, type FolderSessionState, type Task } from '../lib/types.ts';
 
 /**
  * One folder's cards inside one lane. The header is a drop target (drop a card
@@ -17,6 +17,7 @@ export function FolderGroup({
   onToggle,
   insertBefore = false,
   compact = false,
+  session,
   children,
 }: {
   folder: Folder;
@@ -28,6 +29,8 @@ export function FolderGroup({
   insertBefore?: boolean;
   /** Tighter spacing to match one-row cards. */
   compact?: boolean;
+  /** The folder's own session, when it has one and the server reports it. */
+  session?: FolderSessionState;
   children: ReactNode;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: folderDropId(column, folder.id), data: { folder: folder.id, column } });
@@ -66,6 +69,7 @@ export function FolderGroup({
         <FolderIcon className={tone.text} />
         <span className="truncate text-[12px] font-medium text-zinc-300">{folder.name}</span>
         <span className="text-[10.5px] text-zinc-600">{tasks.length}</span>
+        {folder.ownSession && <SessionMark folder={folder} session={session} />}
         {collapsed && live && <span className="size-1.5 rounded-full bg-emerald-400 pk-live" title="A card in here is in progress" />}
         {collapsed && waiting > 0 && (
           <span className="ml-auto inline-flex items-center gap-1 text-[10.5px] text-amber-300" title="Waiting for your answer">
@@ -102,5 +106,30 @@ export function FolderDragFace({ folder }: { folder: Folder }) {
       <FolderIcon className={FOLDER_TONE[folder.color].text} />
       <span className="truncate text-[12px] font-medium text-zinc-200">{folder.name}</span>
     </div>
+  );
+}
+
+/** "Own session" marker on a folder header: a terminal glyph whose dot says what its session is doing. */
+function SessionMark({ folder, session }: { folder: Folder; session?: FolderSessionState }) {
+  const status = session?.status ?? 'idle';
+  const title =
+    status === 'running'
+      ? `${folder.name} runs in its own session (${folderWorkerName(folder)}), working now`
+      : status === 'error'
+        ? `${folder.name}'s own session stopped: ${session?.lastError ?? 'unknown error'}`
+        : `${folder.name} runs in its own session; the board starts it when a card arrives`;
+  return (
+    <span className="inline-flex items-center gap-1 text-zinc-500" title={title} aria-label={title}>
+      <svg viewBox="0 0 16 16" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+        <path d="M4.5 6.5l2 1.5-2 1.5M8.5 10h3" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <span
+        className={cx(
+          'size-1.5 rounded-full',
+          status === 'running' ? 'bg-emerald-400 pk-live' : status === 'error' ? 'bg-red-400' : 'bg-zinc-600',
+        )}
+      />
+    </span>
   );
 }

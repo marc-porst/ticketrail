@@ -1,4 +1,4 @@
-import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, Folder, FolderColor, NotificationSettings, ImportResult, RepoScan, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
+import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, Folder, FolderColor, FolderPermissionMode, NotificationSettings, ImportResult, RepoScan, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -106,13 +106,25 @@ export function apiFor(projectId: string) {
     }>,
   ) => request<Task>(`${base}/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
 
-  createFolder: (name: string, color?: FolderColor) =>
-    request<Folder>(`${base}/folders`, { method: 'POST', body: JSON.stringify({ name, color }) }),
+  createFolder: (name: string, options: { color?: FolderColor; ownSession?: boolean } = {}) =>
+    request<Folder>(`${base}/folders`, { method: 'POST', body: JSON.stringify({ name, ...options }) }),
 
   updateFolder: (
     id: string,
-    changes: Partial<{ name: string; color: FolderColor; before: string | null; after: string | null }>,
+    changes: Partial<{
+      name: string;
+      color: FolderColor;
+      before: string | null;
+      after: string | null;
+      ownSession: boolean;
+      permissionMode: FolderPermissionMode;
+      resetSession: boolean;
+    }>,
   ) => request<Folder>(`${base}/folders/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
+
+  /** Stop a folder's own session; its card goes back to its lane. */
+  stopFolderSession: (id: string) =>
+    request<{ stopped: boolean }>(`${base}/folders/${id}/session/stop`, { method: 'POST' }),
 
   /** The folder's cards are kept and become unfiled. */
   deleteFolder: (id: string) => request<Folder[]>(`${base}/folders/${id}`, { method: 'DELETE' }),

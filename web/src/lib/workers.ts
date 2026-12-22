@@ -34,10 +34,13 @@ export function describeIndicator(
   if (!workers) return { tone: 'green', label: 'live', title: 'Connected to the board server', pulse: false };
 
   const seen = workers.lastSeen ? now - Date.parse(workers.lastSeen) : Infinity;
+  // folder sessions are started by the board itself, so they count as someone on duty
+  const sessions = workers.folderSessions ?? [];
+  const sessionRunning = sessions.some((s) => s.status === 'running');
   const running = tasks.filter((t) => t.column === 'in-progress');
   const active = running[0];
   if (active) {
-    if (workers.waiting > 0 || seen < STALLED_MS) {
+    if (workers.waiting > 0 || seen < STALLED_MS || sessionRunning) {
       const on = running.map((t) => `#${t.number}${t.claimedBy ? ` (${t.claimedBy})` : ''}`).join(', ');
       return { tone: 'green', label: running.length > 1 ? `working · ${running.length}` : 'working', title: `Claude is on ${on}`, pulse: true };
     }
@@ -50,6 +53,16 @@ export function describeIndicator(
   }
   if (workers.waiting > 0 || seen < READY_GRACE_MS) {
     return { tone: 'green', label: 'worker ready', title: '/ticketrail-work is waiting for cards', pulse: false };
+  }
+  if (sessions.length) {
+    return {
+      tone: 'green',
+      label: 'folder sessions',
+      title:
+        'Folders with their own session start Claude by themselves when a card arrives. ' +
+        'Cards outside them still need /ticketrail-work.',
+      pulse: false,
+    };
   }
   return {
     tone: 'grey',
@@ -68,5 +81,8 @@ export function hasWorker(workers: WorkerPresence | undefined, inProgress: numbe
   if (!workers) return false;
   if (workers.waiting > 0) return true;
   const seen = workers.lastSeen ? now - Date.parse(workers.lastSeen) : Infinity;
+  // folder sessions are started by the board itself, so they count as someone on duty
+  const sessions = workers.folderSessions ?? [];
+  const sessionRunning = sessions.some((s) => s.status === 'running');
   return seen < (inProgress > 0 ? STALLED_MS : READY_GRACE_MS);
 }

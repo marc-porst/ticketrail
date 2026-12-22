@@ -19,7 +19,25 @@ export interface Folder {
   /** Fractional key: the order groups appear in, in every lane. */
   order: string;
   createdAt: string;
+  /**
+   * Run this folder's cards in a Claude session of its own: only the folder's
+   * session may claim them, and the board server starts that session itself.
+   */
+  ownSession: boolean;
+  /** The folder session's Claude Code session id, set on its first run; null starts a fresh one. */
+  sessionId: string | null;
+  /** How the folder session handles permission prompts: every one on the card, or file edits allowed. */
+  permissionMode: FolderPermissionMode;
 }
+
+export const FOLDER_PERMISSION_MODES = ['default', 'acceptEdits'] as const;
+export type FolderPermissionMode = (typeof FOLDER_PERMISSION_MODES)[number];
+
+export function isFolderPermissionMode(value: unknown): value is FolderPermissionMode {
+  return typeof value === 'string' && (FOLDER_PERMISSION_MODES as readonly string[]).includes(value);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isFolderColor(value: unknown): value is FolderColor {
   return typeof value === 'string' && (FOLDER_COLORS as readonly string[]).includes(value);
@@ -42,6 +60,9 @@ export function normalizeFolders(raw: any): Folder[] {
       color: isFolderColor(f?.color) ? f.color : 'slate',
       order: typeof f?.order === 'string' && f.order ? f.order : 'n',
       createdAt: typeof f?.createdAt === 'string' ? f.createdAt : new Date(0).toISOString(),
+      ownSession: f?.ownSession === true,
+      sessionId: typeof f?.sessionId === 'string' && UUID.test(f.sessionId) ? f.sessionId : null,
+      permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : 'default',
     });
   }
   return out.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.createdAt < b.createdAt ? -1 : 1));
@@ -68,4 +89,37 @@ export function laneOrder<T extends Pick<Task, 'folder' | 'order' | 'number'>>(t
     if (a.order !== b.order) return a.order < b.order ? -1 : 1;
     return a.number - b.number;
   });
+}
+
+/** Who is asking to claim: a named worker, a folder's session, and the worker's own filter. */
+export interface Claimant {
+  worker: string | null;
+  /** The folder whose session this is (`--folder`), or null for an ordinary worker. */
+  folder: string | null;
+  match: (task: Task) => boolean;
+}
+
+/**
+ * May this worker claim this card? A folder with its own session keeps its
+ * cards for that session alone, whatever any filter or Worker box says, so
+ * its context never mixes with another folder's. A folder session takes only
+ * its folder's cards. Everything else follows the ordinary rule: a card sent
+ * to a worker waits for that worker, otherwise the filter decides.
+ */
+export function mayClaim(task: Task, folders: readonly Folder[], who: Claimant): boolean {
+  const folder = effectiveFolder(task, folders);
+  if (folder && folders.some((f) => f.id === folder && f.ownSession)) return who.folder === folder && who.match(task);
+  if (who.folder) return folder === who.folder && who.match(task);
+  return task.worker ? task.worker === who.worker : who.match(task);
+}
+
+/** The worker name a folder session goes by: `folder-<name>`, made safe for `--worker`. */
+export function folderWorkerName(folder: Pick<Folder, 'name' | 'id'>): string {
+  const slug = folder.name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 33);
+  return `folder-${slug || folder.id.slice(-6)}`;
 }

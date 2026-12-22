@@ -80,7 +80,7 @@ describe('multi-project server', () => {
 
   it('reports whether a worker is waiting on the board', async () => {
     const id = projectId(alpha);
-    expect((await get(`/api/projects/${id}/board`)).body.workers).toEqual({ waiting: 0, lastSeen: null, workers: [] });
+    expect((await get(`/api/projects/${id}/board`)).body.workers).toEqual({ waiting: 0, lastSeen: null, workers: [], folderSessions: [] });
     const stop = startHeartbeat(new Store(alpha));
     try {
       expect((await get(`/api/projects/${id}/board`)).body.workers.waiting).toBe(1);

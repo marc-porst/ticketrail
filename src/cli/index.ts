@@ -44,6 +44,7 @@ Working the board (this is what /ticketrail-work uses):
   wait [--timeout 0]               block until Plan/Implement has a card; never claims (0 = no limit)
     both take --worker <name> and --only <filter> for parallel workers, e.g.
     --worker fe --only label:frontend,type:bug   (label: agent: folder: type:, "none" allowed)
+    --folder <name>: be that folder's own session (the board starts these itself)
   check <id>                       has the user pulled this card back?          -> JSON
   log <id> "text" [--kind]         append to the card's activity feed
   ask <id> "question" [--wait]     park on User Input, block for the answer     -> JSON
@@ -66,7 +67,7 @@ Everyday:
   relate <id> <other>...                   link cards whose context Claude reads with this one
   unrelate <id> <other>...                 remove those links
   folders                                  the board's folders as JSON (optional grouping)
-  folder add "name" [--color]              create a folder  (also: rename, color, remove)
+  folder add "name" [--color] [--own-session]   create a folder  (also: rename, color, session, remove)
   file <id> <folder|none>                  put a card in a folder, or take it out
   agents                                   the project's agents (.claude/agents) as JSON
   assign <id> <agent|none>                 hand a card to an agent; the worker delegates it

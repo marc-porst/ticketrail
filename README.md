@@ -184,7 +184,8 @@ On the map you can:
 - 🗑️ **Delete a card:** **Delete card** at the bottom of a card. It asks first, because deleting
   can't be undone, and tells you which cards will lose their link to it. Tick *Don't show this
   again* to skip the question (switch it back on in Settings ⚙️ → Board).
-- 📁 **Folders:** group cards by topic ("Shopping list", "Recipes"). Optional, purely for tidiness.
+- 📁 **Folders:** group cards by topic ("Shopping list", "Recipes"). Optional. A folder
+  can also have [its own Claude](#a-folder-with-its-own-session-no-terminal-needed-).
 - 🏷️ **Labels:** little coloured tags such as `design` or `mobile`. Click one at the top to show
   only those cards.
 - 🔗 **Related cards:** see [Cards that belong together](#cards-that-belong-together-) just above.
@@ -403,6 +404,59 @@ name. Only that worker may take the card. **Any** lets every worker take it agai
 > - `label:frontend,label:design` takes cards with **either** label.
 > - `label:frontend,type:bug` takes only cards that are **both**: a frontend bug.
 > - `none` means "has nothing set", e.g. `folder:none` for cards outside any folder.
+
+### A folder with its own session (no terminal needed) 📂
+
+Want folder A and folder B worked separately, so A's Claude never knows what B's is doing? Give
+each folder **its own session**. The board then starts that folder's Claude by itself: you don't
+open a terminal for it.
+
+**Step 1: tick the box.** Click **Folders** in the header. When you add a folder, tick **Run folder
+with own session**. For an existing folder, tick **Own session** in its row.
+
+Already in a card? You can do the same in its **Folder** box:
+- **Card in a folder:** tick or untick **Own session** right under the folder's name.
+- **New folder:** choose **New folder…**, type a name, tick **Own session** and press **Add**.
+
+<p align="center">
+  <img src="docs/images/guide-folder-session.png" alt="A card's Folder box with the folder Backend selected and Own session ticked; the Worker box shows Backend's session" width="580">
+</p>
+
+The switch belongs to the **folder**, not to the one card, so it applies to all the folder's cards.
+
+**Step 2: drop cards in.** Put a card of that folder into **Plan** or **Implement**. Within a moment
+the folder's own Claude starts in the background, works the folder's cards one after another, and
+stops when the folder has nothing left. The little terminal icon on the folder's header shows its
+state: grey idle, green working, red stopped with an error (hover it to read why).
+
+**What it remembers.** The next card in the same folder continues the **same** Claude conversation,
+so A remembers A's earlier cards. It never sees cards from other folders, and other workers
+(including a plain `/ticketrail-work`) leave this folder's cards alone.
+
+**Questions and permissions** show up on the card as buttons, just like with a terminal worker.
+In the folder's row you choose between **Ask on the card before changes** (every prompt) and
+**Allow file edits, ask for the rest**. Ticketrail's own commands never ask.
+
+**Stop** (while it runs) ends the session and puts its card back in its lane. **Reset session**
+makes the folder forget everything: its next card starts a fresh conversation. That's useful when
+the folder's history gets long, because every card re-reads it.
+
+**Switching it off.** Untick **Own session** whenever you like. If the folder's Claude is in the
+middle of a card, it finishes that card and takes no more. The folder's other cards go
+to your normal `/ticketrail-work` worker again.
+
+> 💡 Good to know
+> - Each folder session is a real Claude Code session on your account. Two folders working at the
+>   same time cost twice as much. At most 3 folder sessions run at once; the rest wait their turn.
+> - Separate sessions mean separate *memories*, not separate *files*: they all work in the same
+>   project folder. If two folders change the same file at the same time, they can get in each
+>   other's way.
+> - Turning a session on is only possible from a browser on the machine running the board, since it
+>   starts Claude there.
+> - The board needs to be running (`./start.sh`) for folder sessions to start. If it stops in the
+>   middle of a card, that card goes back to its lane and is picked up again next time.
+> - Each run's output is logged in `.ticketrail/.runtime/folder-runs/<folder-id>.log`. The CLI
+>   equivalent of the checkbox is `ticketrail folder session <folder> on|off|reset`.
 
 ### Little questions, quick answers
 
@@ -758,9 +812,16 @@ To sort folders, drag a folder's header above another folder's header, or onto t
 
 Deleting a folder keeps its cards, unfiled.
 
+A folder can also run with its **own session**: the board server starts a Claude Code session for it
+when one of its cards is queued, and no other worker takes those cards. Switch it with the checkbox
+in **Folders**, in a card's **Folder** box, or with `folder session`. The guide explains it under
+[A folder with its own session](#a-folder-with-its-own-session-no-terminal-needed-).
+
 ```bash
 ticketrail folder add "Auth rework" [--color rose]    # also: rename, color, remove
 ticketrail file <id> "Auth rework"                    # or: file <id> none
+ticketrail folder add "Billing" --own-session         # a folder with its own session
+ticketrail folder session "Billing" off               # on | off | reset (forget the conversation)
 ticketrail folders                                    # list, with card counts
 ```
 
@@ -808,6 +869,7 @@ whether the browser can reach the server:
 | `worker ready` (green) | a worker is waiting in `wait`, or ran a command in the last 45 s |
 | `working` (green, pulsing) | a card is In Progress and its worker has checked in recently |
 | `stalled?` (amber) | a card is In Progress, but no worker has checked in for 10 minutes |
+| `folder sessions` (green) | no `/ticketrail-work` is running, but some folders [start their own Claude](#a-folder-with-its-own-session-no-terminal-needed-); cards outside them still need a worker |
 | `no worker` (grey) | nothing is working this board: run `/ticketrail-work` |
 | `offline` (red) | the board server is not reachable |
 
@@ -963,7 +1025,8 @@ label <id> --add x [--remove y]          edit a card's labels
 derive <id>                              spawn a Feature card from a finished investigation
 relate <id> <other>...                   link cards as context  (unrelate to remove)
 folders                                  the board's folders as JSON
-folder add "name" [--color]              create a folder  (rename, color, remove)
+folder add "name" [--color] [--own-session]   create a folder  (rename, color, remove)
+folder session <folder> on|off|reset     run a folder in its own session, stop that, or start it fresh
 file <id> <folder|none>                  put a card in a folder, or take it out
 status                                   human-readable summary
 projects [add|remove <path>]             boards the switcher offers

@@ -1,7 +1,25 @@
 import { useEffect, useState } from 'react';
 import { FOLDER_TONE, cx } from '../lib/ui.ts';
 import { FolderIcon } from './FolderGroup.tsx';
-import { FOLDER_COLORS, MAX_FOLDER_NAME, type Folder, type FolderColor, type Task } from '../lib/types.ts';
+import {
+  FOLDER_COLORS,
+  MAX_FOLDER_NAME,
+  type Folder,
+  type FolderColor,
+  type FolderPermissionMode,
+  type FolderSessionState,
+  type Task,
+} from '../lib/types.ts';
+
+type FolderChanges = Partial<{
+  name: string;
+  color: FolderColor;
+  before: string | null;
+  after: string | null;
+  ownSession: boolean;
+  permissionMode: FolderPermissionMode;
+  resetSession: boolean;
+}>;
 
 /**
  * Create, rename, recolour, reorder and delete folders. Folders are optional:
@@ -10,22 +28,25 @@ import { FOLDER_COLORS, MAX_FOLDER_NAME, type Folder, type FolderColor, type Tas
 export function FoldersModal({
   folders,
   tasks,
+  sessions = [],
   onClose,
   onCreate,
   onUpdate,
   onDelete,
+  onStopSession,
 }: {
   folders: Folder[];
   tasks: Task[];
+  /** The folder sessions the board runs; empty from an older server. */
+  sessions?: FolderSessionState[];
   onClose: () => void;
-  onCreate: (name: string) => Promise<unknown>;
-  onUpdate: (
-    id: string,
-    changes: Partial<{ name: string; color: FolderColor; before: string | null; after: string | null }>,
-  ) => Promise<unknown>;
+  onCreate: (name: string, options: { ownSession: boolean }) => Promise<unknown>;
+  onUpdate: (id: string, changes: FolderChanges) => Promise<unknown>;
   onDelete: (id: string) => Promise<unknown>;
+  onStopSession?: (id: string) => Promise<unknown>;
 }) {
   const [draft, setDraft] = useState('');
+  const [ownSession, setOwnSession] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,8 +58,9 @@ export function FoldersModal({
   const add = async () => {
     const name = draft.trim();
     if (!name) return;
-    await onCreate(name);
+    await onCreate(name, { ownSession });
     setDraft('');
+    setOwnSession(false);
   };
 
   /** Swap with the neighbour: land between the neighbour and the one beyond it. */
@@ -129,6 +151,14 @@ export function FoldersModal({
                   ))}
                 </div>
 
+                <FolderSession
+                  folder={folder}
+                  session={sessions.find((x) => x.folder === folder.id)}
+                  running={tasks.find((t) => t.folder === folder.id && t.column === 'in-progress') ?? null}
+                  onUpdate={(changes) => onUpdate(folder.id, changes)}
+                  onStop={onStopSession ? () => onStopSession(folder.id) : undefined}
+                />
+
                 {deleting === folder.id && (
                   <div className="flex items-center gap-2 rounded-md bg-red-950/40 px-2.5 py-2 text-[12px] text-red-200">
                     <span className="flex-1">
@@ -160,7 +190,7 @@ export function FoldersModal({
         </ul>
 
         <form
-          className="flex gap-2 border-t border-[var(--color-line)] px-5 py-3"
+          className="flex flex-wrap gap-2 border-t border-[var(--color-line)] px-5 py-3"
           onSubmit={(e) => {
             e.preventDefault();
             void add();
@@ -181,8 +211,124 @@ export function FoldersModal({
           >
             Add folder
           </button>
+          <label className="flex w-full items-center gap-2 text-[12px] text-zinc-400" title={OWN_SESSION_HINT}>
+            <input
+              type="checkbox"
+              checked={ownSession}
+              onChange={(e) => setOwnSession(e.target.checked)}
+              className="accent-sky-500"
+            />
+            Run folder with own session
+          </label>
         </form>
       </div>
+    </div>
+  );
+}
+
+export const OWN_SESSION_HINT =
+  "The folder's cards run in a Claude session of their own, which the board starts by itself: " +
+  'it remembers this folder\'s earlier cards and knows nothing about other folders. No terminal needed.';
+
+/** A folder's own-session switch, and while it is on: status, Stop, Reset and how permissions are asked. */
+function FolderSession({
+  folder,
+  session,
+  running,
+  onUpdate,
+  onStop,
+}: {
+  folder: Folder;
+  session: FolderSessionState | undefined;
+  running: Task | null;
+  onUpdate: (changes: FolderChanges) => Promise<unknown>;
+  onStop?: () => Promise<unknown>;
+}) {
+  const [confirmReset, setConfirmReset] = useState(false);
+  const status = session?.status ?? 'idle';
+  return (
+    <div className="flex flex-col gap-1.5 pl-1.5 text-[11.5px]">
+      <label className="flex items-center gap-2 text-zinc-400" title={OWN_SESSION_HINT}>
+        <input
+          type="checkbox"
+          checked={folder.ownSession}
+          onChange={(e) => void onUpdate({ ownSession: e.target.checked })}
+          aria-label={`Run ${folder.name} with own session`}
+          className="accent-sky-500"
+        />
+        Own session
+        {folder.ownSession && (
+          <span
+            className={cx(
+              'ml-1 inline-flex items-center gap-1',
+              status === 'running' ? 'text-emerald-400' : status === 'error' ? 'text-red-400' : 'text-zinc-600',
+            )}
+            title={session?.lastError ?? undefined}
+          >
+            <span
+              className={cx(
+                'size-1.5 rounded-full',
+                status === 'running' ? 'animate-pulse bg-emerald-400' : status === 'error' ? 'bg-red-400' : 'bg-zinc-600',
+              )}
+            />
+            {status === 'running'
+              ? running
+                ? `working on #${running.number}`
+                : 'starting'
+              : status === 'error'
+                ? 'stopped with an error'
+                : 'idle until a card arrives'}
+          </span>
+        )}
+      </label>
+
+      {folder.ownSession && (
+        <div className="flex flex-wrap items-center gap-2 pl-5 text-zinc-500">
+          <select
+            value={folder.permissionMode}
+            onChange={(e) => void onUpdate({ permissionMode: e.target.value as FolderPermissionMode })}
+            aria-label={`Permissions for ${folder.name}`}
+            className="rounded border border-[var(--color-line)] bg-transparent px-1 py-0.5 text-[11.5px] text-zinc-300"
+          >
+            <option value="default">Ask on the card before changes</option>
+            <option value="acceptEdits">Allow file edits, ask for the rest</option>
+          </select>
+          {status === 'running' && onStop && (
+            <button onClick={() => void onStop()} className="rounded px-1.5 py-0.5 hover:bg-white/5 hover:text-zinc-200">
+              Stop
+            </button>
+          )}
+          {folder.sessionId &&
+            (confirmReset ? (
+              <span className="flex items-center gap-1.5 text-amber-300">
+                Forget everything this folder's session remembers?
+                <button
+                  onClick={() => {
+                    setConfirmReset(false);
+                    void onUpdate({ resetSession: true });
+                  }}
+                  className="rounded bg-amber-500/80 px-1.5 py-0.5 font-medium text-amber-950 hover:bg-amber-400"
+                >
+                  Reset
+                </button>
+                <button onClick={() => setConfirmReset(false)} className="hover:text-amber-100">
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                onClick={() => setConfirmReset(true)}
+                title="The next card starts a fresh Claude session that remembers nothing of this folder's earlier cards"
+                className="rounded px-1.5 py-0.5 hover:bg-white/5 hover:text-zinc-200"
+              >
+                Reset session
+              </button>
+            ))}
+          {status === 'error' && session?.lastError && (
+            <span className="w-full break-words text-red-400/90">{session.lastError}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
