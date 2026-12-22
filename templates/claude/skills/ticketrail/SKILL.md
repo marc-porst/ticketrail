@@ -182,7 +182,8 @@ restart this worker when convenient. The hooks only act on the card your session
 
 - **AskUserQuestion / ExitPlanMode** land on the card with their options as buttons. The answer
   given there comes back as the tool's normal result.
-- **A permission prompt** lands on the card as Allow / Deny. On a deny you get the user's reason
+- **A permission prompt** lands on the card as Allow / Deny, or allowed for the session or folder.
+  Only the user widens permissions: never edit `folders.json` or call the board's API for it. On a deny you get the user's reason
   and keep going: do not retry the same thing, carry on without it or ask on the card.
 - The terminal can answer any of these too; whichever answers first wins.
 - **A turn that ended mid-card** moves the card to User Input with a "waiting in the terminal"
@@ -217,7 +218,9 @@ a screenshot of the feature you built, a failing test log:
    chat, and the command returns their answer. When the answer is one of a few choices, pass
    each as `--option` (`"Label"` or `"Label|what it means"`, add `--multi` if several may be
    picked): the board shows them as buttons, and the answer adds `choices` with the labels picked.
-   The user may still answer in their own words. On `{"status":"pending"}` the wait timed out:
+   The user may still answer in their own words. On
+   `{"status":"cancelled"}` the user took the card away: stop working on it, leave it where it is and go on
+   with `next`. On `{"status":"pending"}` the wait timed out:
    stop working that card, say so, and move on.
    **Never use AskUserQuestion or plan mode while you hold a card.** The user watches the board,
    not your terminal. If you do, the Ticketrail hook moves the question to the card and gives you

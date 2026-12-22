@@ -1,3 +1,4 @@
+import { cleanRules, normalizeRules, type FolderRules } from './permissions.ts';
 import type { Task } from './task.ts';
 
 /**
@@ -28,6 +29,10 @@ export interface Folder {
   sessionId: string | null;
   /** How the folder session handles permission prompts: every one on the card, or file edits allowed. */
   permissionMode: FolderPermissionMode;
+  /** What its session may do without asking, must ask for, and may never do. Claude Code's own rule syntax. */
+  rules: FolderRules;
+  /** Allowed "for this session" on a card. Kept here because `--resume` forgets it; gone when the session is reset. */
+  sessionRules: string[];
 }
 
 export const FOLDER_PERMISSION_MODES = ['default', 'acceptEdits'] as const;
@@ -63,6 +68,8 @@ export function normalizeFolders(raw: any): Folder[] {
       ownSession: f?.ownSession === true,
       sessionId: typeof f?.sessionId === 'string' && UUID.test(f.sessionId) ? f.sessionId : null,
       permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : 'default',
+      rules: normalizeRules(f?.rules),
+      sessionRules: cleanRules(f?.sessionRules),
     });
   }
   return out.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.createdAt < b.createdAt ? -1 : 1));

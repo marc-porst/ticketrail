@@ -1,5 +1,5 @@
 import type { Folder } from './folder.ts';
-import type { Column, Task } from './task.ts';
+import { isHeld, type Column, type Task } from './task.ts';
 
 /**
  * What a chat answer did to the board, as it is stored with that answer and
@@ -91,8 +91,7 @@ export function undoProblem(action: ChatAction, tasks: readonly Task[], folders:
   }
   const card = tasks.find((t) => t.id === action.card);
   if (!card) return 'the card is gone';
-  const held = card.column === 'in-progress' || (card.column === 'user-input' && card.returnColumn === 'in-progress');
-  if (held || (card.startedAt && card.startedAt >= action.at)) return 'a worker has picked up the card';
+  if (isHeld(card) || (card.startedAt && card.startedAt >= action.at)) return 'a worker has picked up the card';
   const changed = (Object.keys(action.after ?? {}) as (keyof CardChange)[]).some((key) => card[key] !== action.after![key]);
   // a new card goes away with everything on it, so there must be nothing on it yet
   const grown = action.created && Boolean(card.messages.length || card.attachments.length || card.plan || card.result);

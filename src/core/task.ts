@@ -1,5 +1,6 @@
 import { normalizeActions, type ChatAction } from './chat-action.ts';
 import { isSkillName } from './skill-rules.ts';
+import type { GrantScope } from './permissions.ts';
 
 export const COLUMNS = [
   'backlog',
@@ -119,6 +120,8 @@ export interface ActivityEntry {
 export interface QuestionOption {
   label: string;
   description?: string;
+  /** Picking it gives a lasting permission, not a one-off answer: only from this machine. */
+  grant?: GrantScope;
 }
 
 /** Most options one question may offer, and the longest a label or description may be. */
@@ -421,7 +424,8 @@ export function normalizeOptions(values: unknown): QuestionOption[] {
     seen.add(label);
     const description =
       typeof source?.description === 'string' ? source.description.trim().slice(0, MAX_OPTION_DESCRIPTION) : '';
-    out.push(description ? { label, description } : { label });
+    const grant = source?.grant === 'session' || source?.grant === 'folder' ? (source.grant as GrantScope) : null;
+    out.push({ label, ...(description ? { description } : {}), ...(grant ? { grant } : {}) });
     if (out.length === MAX_OPTIONS) break;
   }
   return out;
@@ -508,6 +512,34 @@ export function unansweredMessages(task: Task, after?: string | null): Message[]
   const answers = new Set(task.messages.map((m) => m.answeredBy).filter(Boolean));
   const from = after ? task.messages.findIndex((m) => m.id === after) : task.messages.findLastIndex((m) => m.chat);
   return task.messages.slice(from + 1).filter((m) => m.role === 'user' && !answers.has(m.id));
+}
+
+/** A worker has this card: it is on it now, or waits on it for an answer. */
+export function isHeld(task: Pick<Task, 'column' | 'returnColumn'>): boolean {
+  return task.column === 'in-progress' || (task.column === 'user-input' && task.returnColumn === 'in-progress');
+}
+
+/**
+ * Might this be asking to stop the work? Deliberately generous, in the common
+ * languages: it only decides whether Claude reads the message right away; what
+ * the user really wants, Claude decides from the whole message.
+ */
+const STOP_WORDS =
+  /\b(stop\w*|halt\w*|abort\w*|cancel\w*|quit|pause\w*|backlog|put (it|this) back|leave it|enough|stopp\w*|auf(zu)?h[oö]r\w*|h[oö]re?\b.*\bauf|anhalten|abbrech\w*|abbruch|brich\b.*\bab|beend\w*|lass (es|das)|zur[uü]ck|arr[eê]t\w*|annul\w*|det[eé]n\w*|par[ae]r?|cancela\w*|ferma\w*|interromp\w*|annulla\w*|stoppen|przesta[nń]\w*|zatrzym\w*)/i;
+
+/**
+ * The user's latest message on a card a chat would normally leave to the
+ * worker, if it may be asking to stop: typed, not a clicked option, and not
+ * answered by the chat yet. `upTo` looks at the thread as it was then.
+ */
+export function stopMessage(task: Task, after?: string | null, upTo?: string | null): Message | null {
+  const end = upTo ? task.messages.findIndex((m) => m.id === upTo) + 1 : task.messages.length;
+  const thread = task.messages.slice(0, end);
+  const from = after ? thread.findIndex((m) => m.id === after) : thread.findLastIndex((m) => m.chat);
+  const last = thread.slice(from + 1).findLast((m) => m.role === 'user');
+  if (!last || last.choices?.length || !STOP_WORDS.test(last.text)) return null;
+  const answer = task.messages.some((m) => m.answeredBy === last.id);
+  return isHeld(task) || answer ? last : null;
 }
 
 /** The card needs the user: an open question, or Claude waiting in its terminal. */

@@ -323,6 +323,46 @@ describe('the folder runner', () => {
     await r.close();
   });
 
+  it('ends the session of a card taken back to Backlog, leaves the card there, and goes on with the next', async () => {
+    const { spawn, calls } = fakeSpawn();
+    const a = store.createFolder({ name: 'A', ownSession: true });
+    store.create({ title: 'stop me', column: 'implement', folder: a.id });
+    const r = runner(spawn).start();
+    const card = claimAs(a.id, calls[0].args[calls[0].args.indexOf('--session-id') + 1])!;
+    r.tick();
+    expect(calls[0].child.killed).toEqual([]);
+
+    store.changeFromChat(card.id, { column: 'backlog' });
+    const next = store.create({ title: 'next', column: 'implement', folder: a.id });
+    r.tick();
+    r.tick();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(calls[0].child.killed).toEqual(['SIGTERM']);
+    expect(store.get(card.id)!.column).toBe('backlog');
+    expect(r.states()[0]).toMatchObject({ status: 'running', lastError: null });
+    expect(calls).toHaveLength(2);
+    r.tick();
+    expect(calls[1].child.killed).toEqual([]);
+    expect(store.get(next.id)!.column).toBe('implement');
+    await r.close();
+  });
+
+  it('leaves a session alone that noticed by itself and took the next card', async () => {
+    const { spawn, calls } = fakeSpawn();
+    const a = store.createFolder({ name: 'A', ownSession: true });
+    store.create({ title: 'one', column: 'implement', folder: a.id });
+    const r = runner(spawn).start();
+    const sessionId = calls[0].args[calls[0].args.indexOf('--session-id') + 1];
+    const one = claimAs(a.id, sessionId)!;
+    store.create({ title: 'two', column: 'implement', folder: a.id });
+    store.move(one.id, 'backlog');
+    const two = claimAs(a.id, sessionId)!;
+    store.ask(two.id, 'Which?');
+    r.tick();
+    expect(calls[0].child.killed).toEqual([]);
+    await r.close();
+  });
+
   it('on start, puts back a card the previous board left in its folder session', () => {
     const a = store.createFolder({ name: 'A', ownSession: true });
     const sessionId = '0f8fad5b-d9cb-469f-a165-70867728950e';

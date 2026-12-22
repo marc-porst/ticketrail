@@ -10,6 +10,7 @@ import { agentExists, readAgent } from '../../core/agents.ts';
 import { describeFilter, isEmptyFilter, matchesFilter, parseFilter, type WorkFilter } from '../../core/filter.ts';
 import { folderWorkerName, mayClaim, type Folder } from '../../core/folder.ts';
 import { envVar, findWorktree } from '../../core/paths.ts';
+import { rightsKey } from '../../core/permissions.ts';
 import { ensureHooks } from '../../core/board-init.ts';
 import { describeNews, hasNews, markSeen, unseenNews } from '../../core/news.ts';
 
@@ -132,12 +133,17 @@ export async function waitCommand(store: Store, args: Args): Promise<void> {
 
 /**
  * Has the user turned off "own session" on the folder whose session this is?
- * Then it takes no more cards: ordinary workers do now. Only for a session the
+ * Then it takes no more cards: ordinary workers do now. Same when its rights changed. Only for a session the
  * board started (it sets the variable); a terminal worker may name any folder.
  */
 function switchedOff(store: Store, spec: WorkerSpec): boolean {
   if (!spec.folder || envVar('FOLDER_SESSION') !== spec.folder.id) return false;
-  return !store.folders().some((f) => f.id === spec.folder!.id && f.ownSession);
+  const folder = store.folders().find((f) => f.id === spec.folder!.id && f.ownSession);
+  if (!folder) return true;
+  // Claude Code reads a folder's rights when it starts. Changed since: take no more
+  // cards, so the session ends and the board starts it again with the new ones.
+  const rights = envVar('FOLDER_RIGHTS');
+  return rights !== undefined && rights !== rightsKey(folder);
 }
 
 /**
@@ -338,11 +344,12 @@ export async function askCommand(store: Store, args: Args, positional: string[])
     return printJson({ status: 'asked', questionId: message.id, task: store.get(id) });
   }
 
-  const probe = (): { task: Task; answer: Message } | null => {
+  const probe = (): { task: Task; answer: Message } | 'cancelled' | null => {
     const task = store.get(id);
-    if (!task) return null;
+    if (!task) return 'cancelled';
     const asked = task.messages.find((m) => m.id === message.id);
-    if (!asked?.answeredBy) return null;
+    // the user took the card away instead of answering
+    if (!asked?.answeredBy) return task.column === 'user-input' && !asked?.withdrawn ? null : 'cancelled';
     const answer = task.messages.find((m) => m.id === asked.answeredBy);
     return answer ? { task, answer } : null;
   };
@@ -356,6 +363,13 @@ export async function askCommand(store: Store, args: Args, positional: string[])
     stop();
   }
   touchWorker(store);
+  if (result === 'cancelled') {
+    return printJson({
+      status: 'cancelled',
+      questionId: message.id,
+      guidance: 'The user took the card away without answering. Stop working on it, leave it where it is, and go on with `next`.',
+    });
+  }
   if (!result) {
     return printJson({
       status: 'pending',

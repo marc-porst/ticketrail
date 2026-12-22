@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Store } from '../core/store.ts';
-import type { Task } from '../core/task.ts';
+import { isHeld, type Task } from '../core/task.ts';
 import { folderWorkerName, mayClaim, type Folder } from '../core/folder.ts';
 import { findTranscript } from '../core/model.ts';
 import { cliCommand } from '../core/board-init.ts';
 import { findClaude, lastLine, NO_CLAUDE } from './claude.ts';
+import { rightsKey, sessionPermissions } from '../core/permissions.ts';
 import type { FolderSessionState } from '../core/presence.ts';
 
 export type { FolderSessionState };
@@ -60,6 +61,8 @@ interface Run {
   /** The worker name its claims carry, as it was when the run started. */
   worker: string;
   startedAt: string;
+  /** The folder's rights as this run got them. */
+  rights: string;
   stderr: string;
   stopped: boolean;
 }
@@ -121,6 +124,7 @@ export class FolderRunner {
   /** Look for folders with work and no session, and start what the cap allows. */
   tick(): void {
     if (this.closed) return;
+    this.stopPulled();
     let folders: Folder[];
     let tasks: Task[];
     try {
@@ -138,6 +142,26 @@ export class FolderRunner {
       const who = { worker: folderWorkerName(folder), folder: folder.id, match: () => true };
       if (!tasks.some((t) => mayClaim(t, folders, who))) continue;
       this.launch(folder);
+    }
+  }
+
+  /**
+   * End the session of a card the user took back to Backlog, by hand or from a
+   * chat, rather than let it work on until it looks. The card is out of the
+   * run by then, so it stays in Backlog; the folder's next card starts it again.
+   */
+  private stopPulled(): void {
+    for (const [id, run] of this.runs) {
+      if (run.stopped) continue;
+      try {
+        const mine = this.store.list().filter((t) => t.claimedBy === run.worker && (t.startedAt ?? '') >= run.startedAt);
+        // it noticed by itself and is on another card already
+        if (mine.some(isHeld)) continue;
+        const latest = mine.sort((a, b) => a.startedAt!.localeCompare(b.startedAt!)).at(-1);
+        if (latest?.column === 'backlog') this.stop(id);
+      } catch {
+        /* a board mid-write: the next look finds it */
+      }
     }
   }
 
@@ -181,9 +205,11 @@ export class FolderRunner {
     // resume the folder's conversation while Claude Code still has it; otherwise start a new one
     let sessionId = folder.sessionId;
     const resume = Boolean(sessionId && findTranscript(sessionId));
+    let rights = folder;
     if (!resume) {
       sessionId = randomUUID();
-      this.store.updateFolder(folder.id, { sessionId });
+      // a new session also starts without what was allowed for the old one
+      rights = this.store.updateFolder(folder.id, { sessionId });
     }
     const cli = this.options.cli ?? cliCommand(this.store.root);
     const args = [
@@ -197,6 +223,9 @@ export class FolderRunner {
       // there is no card for the permission hook to ask on, and -p would deny it
       '--allowedTools',
       `Bash(${cli}:*)`,
+      // the folder's own rights, for this run alone: no settings file is touched
+      '--settings',
+      JSON.stringify({ permissions: sessionPermissions(rights, this.store.root, this.store.paths.folders) }),
       '--output-format',
       'stream-json',
       '--verbose',
@@ -219,7 +248,7 @@ export class FolderRunner {
         cwd: this.store.root,
         // no stdin: `claude -p` otherwise waits for piped input
         stdio: ['ignore', log ?? 'ignore', 'pipe'],
-        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id },
+        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights) },
       });
     } catch (err) {
       if (log !== null) fs.closeSync(log);
@@ -232,6 +261,7 @@ export class FolderRunner {
       sessionId: sessionId!,
       worker: folderWorkerName(folder),
       startedAt: new Date().toISOString(),
+      rights: rightsKey(rights),
       stderr: '',
       stopped: false,
     };
@@ -277,7 +307,7 @@ export class FolderRunner {
     }
     let ok = run.stopped || this.closed || (code === 0 && !error);
     // a clean exit that claimed nothing while work waited would only be started again and again
-    if (ok && !run.stopped && !this.closed && !this.claimedSince(folder.id, run)) {
+    if (ok && !run.stopped && !this.closed && !this.rightsChanged(folder.id, run) && !this.claimedSince(folder.id, run)) {
       ok = false;
       reason = 'The folder session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.';
     }
@@ -300,6 +330,16 @@ export class FolderRunner {
         );
     } catch {
       return [];
+    }
+  }
+
+  /** `next` hands a session with outdated rights no card, so that it ends and starts again with the new ones. */
+  private rightsChanged(folderId: string, run: Run): boolean {
+    try {
+      const folder = this.store.folders().find((f) => f.id === folderId);
+      return Boolean(folder && rightsKey(folder) !== run.rights);
+    } catch {
+      return false;
     }
   }
 

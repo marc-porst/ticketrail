@@ -20,6 +20,7 @@ import {
   normalizeFolders,
   type FolderPermissionMode,
 } from './folder.ts';
+import { MAX_RULES, RULE_LISTS, defaultRules, isRule, type GrantScope, type RuleList } from './permissions.ts';
 import {
   type Attachment,
   COLUMN_LABELS,
@@ -29,6 +30,7 @@ import {
   RUN_ID,
   QUEUE_COLUMNS,
   isColumn,
+  isHeld,
   isReadOnlyType,
   makeId,
   normalizeLabels,
@@ -677,6 +679,8 @@ export class Store {
         ownSession: readOwnSession(input.ownSession) ?? false,
         sessionId: null,
         permissionMode: 'default',
+        rules: defaultRules(),
+        sessionRules: [],
       };
       this.saveFolders([...folders, folder]);
       return folder;
@@ -697,12 +701,17 @@ export class Store {
       resetSession?: boolean;
       /** Set by the folder runner when it starts the folder's first session. */
       sessionId?: string | null;
+      /** Put a rule on one of the folder's lists; it leaves the other two. */
+      addRule?: { list: RuleList; rule: string };
+      /** Take a rule off a list, or take back one allowed for the session. */
+      removeRule?: { list: RuleList | 'session'; rule: string };
     },
   ): Folder {
     return withLock(this.paths.boardLock, () => {
       const folders = this.folders();
       const folder = folders.find((f) => f.id === id);
       if (!folder) throw refuse(404, `No folder with id "${id}"`);
+      const session = folder.sessionId;
       if (changes.name !== undefined) {
         const name = cleanFolderName(changes.name);
         if (!name) throw refuse(400, 'A folder needs a name.');
@@ -729,8 +738,50 @@ export class Store {
         }
         folder.permissionMode = changes.permissionMode;
       }
+      if (changes.addRule !== undefined) {
+        const { list, rule } = changes.addRule ?? {};
+        if (!RULE_LISTS.includes(list)) throw refuse(400, `Unknown list "${list}". One of: ${RULE_LISTS.join(', ')}`);
+        if (!isRule(rule)) throw refuse(400, `"${rule}" is not a permission rule.`);
+        if (folder.rules[list].length >= MAX_RULES) throw refuse(400, `A list holds at most ${MAX_RULES} rules.`);
+        for (const other of RULE_LISTS) {
+          if (other !== list) folder.rules[other] = folder.rules[other].filter((r) => r !== rule);
+        }
+        if (!folder.rules[list].includes(rule)) folder.rules[list].push(rule);
+      }
+      if (changes.removeRule !== undefined) {
+        const { list, rule } = changes.removeRule ?? {};
+        if (list === 'session') folder.sessionRules = folder.sessionRules.filter((r) => r !== rule);
+        else if (RULE_LISTS.includes(list)) folder.rules[list] = folder.rules[list].filter((r) => r !== rule);
+        else throw refuse(400, `Unknown list "${list}".`);
+      }
       if (changes.resetSession === true) folder.sessionId = null;
       if (changes.sessionId !== undefined) folder.sessionId = changes.sessionId;
+      // what was allowed for a session ends with it
+      if (folder.sessionId !== session) folder.sessionRules = [];
+      this.saveFolders(folders);
+      return folder;
+    });
+  }
+
+  /**
+   * Keep what the user allowed on a card. `folder` adds to that folder's allow
+   * list; `session` is remembered on the folder whose session it is, if it is
+   * one (an ordinary worker's own Claude Code keeps it until it ends). Only
+   * ever adds to what is allowed: the ask and deny lists stay, and still win.
+   */
+  keepGrant(scope: GrantScope, rules: string[], where: { folder: string | null; session: string }): Folder | null {
+    if (!rules.every(isRule)) throw refuse(400, 'Not a permission rule.');
+    return withLock(this.paths.boardLock, () => {
+      const folders = this.folders();
+      const folder = folders.find((f) => (scope === 'folder' ? f.id === where.folder : f.sessionId === where.session));
+      if (!folder) {
+        if (scope === 'folder') throw refuse(404, 'The folder is gone.');
+        return null;
+      }
+      const list = scope === 'folder' ? folder.rules.allow : folder.sessionRules;
+      const added = rules.filter((r) => !list.includes(r));
+      if (list.length + added.length > MAX_RULES) throw refuse(400, `A list holds at most ${MAX_RULES} rules.`);
+      list.push(...added);
       this.saveFolders(folders);
       return folder;
     });
@@ -915,16 +966,30 @@ export class Store {
 
   /**
    * Change a card because the user told a chat to. Returns how the changed
-   * parts were, for `undoFromChat`.
+   * parts were, for `undoFromChat`. A card a worker has, or one waiting for an
+   * answer, can only go to Backlog: that stops the work, like dragging it away.
+   * There is no `before` then, since nobody would be on the card if it went
+   * back; `stopped` says that a worker had it and has been told.
    */
-  changeFromChat(id: string, changes: CardChange): NonNullable<ChatAction['before']> {
+  changeFromChat(id: string, changes: CardChange): { before: ChatAction['before'] | null; stopped: boolean } {
+    let halted = false;
+    let stopped = false;
     const before: NonNullable<ChatAction['before']> = {};
     this.update(id, (t) => {
       if (changes.column !== undefined) {
-        const problem = t.column === 'in-progress' || needsUser(t) ? this.offerProblem(t, 'plan') : null;
-        if (problem) throw refuse(409, `${problem}.`);
+        halted = t.column === 'in-progress' || needsUser(t);
+        stopped = isHeld(t);
+        if (halted && changes.column !== 'backlog') {
+          throw refuse(409, `${this.offerProblem(t, 'plan')}. It can only go to Backlog, which stops the work.`);
+        }
         Object.assign(before, { column: t.column, order: t.order, finishedAt: t.finishedAt });
         this.relocate(t, changes.column, null, `Moved to ${COLUMN_LABELS[changes.column]} from the chat.`);
+        if (stopped) t.cancelRequested = true;
+        if (halted) {
+          // nobody is there to hear an answer any more
+          t.waiting = null;
+          for (const m of t.messages) if (m.needsAnswer && !m.answeredBy && !m.withdrawn) m.withdrawn = 'The card was moved to Backlog.';
+        }
       }
       if (changes.folder !== undefined) {
         before.folder = t.folder;
@@ -938,7 +1003,7 @@ export class Store {
         t.activity.push({ at: now(), kind: 'info', text: `Changed the ${key} from the chat.` });
       }
     });
-    return before;
+    return { before: halted ? null : before, stopped };
   }
 
   /** Put back what `changeFromChat` changed, unless the card has moved on since. */

@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../src/core/store.ts';
 import { needsUser, normalizeTask, pendingQuestion } from '../src/core/task.ts';
-import { parseOptions } from '../src/cli/commands/work.ts';
+import { askCommand, parseOptions } from '../src/cli/commands/work.ts';
 import { runHook, toolKey, waitKind, type PermissionOutput, type PreToolOutput } from '../src/cli/commands/hook.ts';
 import { spawnSync } from 'node:child_process';
 import { HOOKS_FILE, cliCommand, ensureHooks, hookCli, installHooks, nodeCommand } from '../src/core/board-init.ts';
@@ -247,6 +247,25 @@ describe('hooks', () => {
     stop();
     expect(out.hookSpecificOutput.decision).toMatchObject({ behavior: 'deny', interrupt: false });
     expect((out.hookSpecificOutput.decision as any).message).toContain('Only delete build/tmp');
+  });
+
+  it('tells Claude to stop when the card is taken away instead of answering a permission', async () => {
+    const card = claimed('s1');
+    const stop = answerWhenAsked(card.id, (s) => void s.changeFromChat(card.id, { column: 'backlog' }));
+    const out = (await runHook(store, 'permission', { session_id: 's1', tool_name: 'Bash', tool_input: bash }, { timeoutMs: 5000 })) as PermissionOutput;
+    stop();
+    expect(out.hookSpecificOutput.decision).toMatchObject({ behavior: 'deny', message: expect.stringContaining('Stop working on it') });
+  });
+
+  it('ask --wait ends at once when the card is taken away', async () => {
+    const card = claimed('s1');
+    const out: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((c: any) => (out.push(String(c)), true));
+    const stop = answerWhenAsked(card.id, (s) => void s.move(card.id, 'backlog'));
+    await askCommand(store, { flags: { wait: true, timeout: '5' }, positional: [] } as any, [card.id, 'Which?']);
+    stop();
+    spy.mockRestore();
+    expect(JSON.parse(out.join('')).status).toBe('cancelled');
   });
 
   it('takes the permission off the card once the terminal granted it', async () => {

@@ -3,7 +3,9 @@ import { Store } from '../../core/store.ts';
 import { findRoot } from '../../core/paths.ts';
 import { waitFor } from '../../core/watch.ts';
 import { startHeartbeat, touchWorker } from '../../core/presence.ts';
-import { COLUMN_LABELS, type Message, type Task, type TerminalWait } from '../../core/task.ts';
+import { COLUMN_LABELS, isHeld, type Message, type Task, type TerminalWait } from '../../core/task.ts';
+import { SENSITIVE_RULES, grantsFor, parseRule, ruleText, type Grant, type PermissionRule } from '../../core/permissions.ts';
+import type { Folder } from '../../core/folder.ts';
 import { flagNumber, type Args } from '../args.ts';
 
 /**
@@ -13,7 +15,8 @@ import { flagNumber, type Args } from '../args.ts';
  *   pre-tool    PreToolUse on AskUserQuestion / ExitPlanMode. The question goes
  *               to the card, and the hook hands the user's answer back to Claude.
  *   permission  PermissionRequest. The permission prompt goes to the card as
- *               Allow / Deny. A Deny on the board keeps Claude going (a "No"
+ *               Allow / Deny, or allowed from now on for the session or the
+ *               folder. A Deny on the board keeps Claude going (a "No"
  *               in the terminal stops its turn, and with it the worker).
  *   notify      Notification. Claude is waiting in the terminal (an idle turn,
  *               a prompt the board did not get): the card moves to User Input.
@@ -37,6 +40,8 @@ export interface HookInput {
   tool_input?: any;
   message?: string;
   notification_type?: string;
+  /** PermissionRequest: the rules Claude Code itself would offer to stop asking. */
+  permission_suggestions?: unknown;
 }
 
 /** What the PreToolUse hook prints: Claude Code reads the decision and shows Claude the reason. */
@@ -49,11 +54,19 @@ export interface PreToolOutput {
   };
 }
 
+/** Rules the hook adds to the running session; Claude Code applies them from the next tool call on. */
+export interface PermissionUpdate {
+  type: 'addRules';
+  rules: PermissionRule[];
+  behavior: 'allow' | 'ask' | 'deny';
+  destination: 'session';
+}
+
 /** What the PermissionRequest hook prints. Without it, Claude Code asks in the terminal as usual. */
 export interface PermissionOutput {
   hookSpecificOutput: {
     hookEventName: 'PermissionRequest';
-    decision: { behavior: 'allow' } | { behavior: 'deny'; message: string; interrupt: false };
+    decision: { behavior: 'allow'; updatedPermissions?: PermissionUpdate[] } | { behavior: 'deny'; message: string; interrupt: false };
   };
 }
 
@@ -110,6 +123,8 @@ async function awaitAnswers(store: Store, taskId: string, asked: Message[], time
     const task = store.get(taskId);
     if (!task) return { status: 'cancelled', task: null };
     const questions = ids.map((id) => task.messages.find((m) => m.id === id));
+    // pulled away, which may also have taken the question off: not the terminal's doing
+    if (!isHeld(task) && questions.some((q) => !q?.answeredBy)) return { status: 'cancelled', task };
     if (questions.some((q) => !q || q.withdrawn)) return { status: 'withdrawn', task };
     const answers = questions.map((q) => (q?.answeredBy ? task.messages.find((m) => m.id === q.answeredBy) : undefined));
     if (questions.every((q, i) => q && answers[i])) {
@@ -255,12 +270,48 @@ function permit(decision: PermissionOutput['hookSpecificOutput']['decision']): P
 }
 
 /**
- * A permission prompt: Allow / Deny on the card. A deny tells Claude to carry
+ * The user allowed something from now on. The running session gets the rules
+ * at once; a folder also keeps them for its next runs, and the card notes it.
+ * If they cannot be kept, this one call is still allowed and the card says so.
+ */
+function grantStanding(store: Store, card: Task, input: HookInput, grant: Grant, cardFolder: Folder | null): PermissionOutput {
+  const texts = grant.rules.map(ruleText);
+  const { what } = grant;
+  try {
+    const folder = store.keepGrant(grant.scope, texts, { folder: card.folder, session: input.session_id ?? '' });
+    store.activity(
+      card.id,
+      grant.scope === 'folder'
+        ? `You allowed for folder ${folder!.name} from now on: ${what}`
+        : `You allowed for this session${folder ? ` of folder ${folder.name}` : ''}: ${what}`,
+    );
+    const updates: PermissionUpdate[] = [{ type: 'addRules', rules: grant.rules, behavior: 'allow', destination: 'session' }];
+    // all of Bash leaves out what the button said it does. The board starts a folder's session
+    // with these already, but a worker in a terminal has not got them.
+    if (texts.includes('Bash')) {
+      const except = { ask: cardFolder?.rules.ask ?? SENSITIVE_RULES, deny: cardFolder?.rules.deny ?? [] };
+      for (const behavior of ['ask', 'deny'] as const) {
+        const rules = except[behavior].map(parseRule);
+        if (rules.length) updates.push({ type: 'addRules', rules, behavior, destination: 'session' });
+      }
+    }
+    return permit({ behavior: 'allow', updatedPermissions: updates });
+  } catch (err) {
+    store.activity(card.id, `Allowed once only, the permission could not be kept: ${(err as Error).message}`, 'error');
+    return permit({ behavior: 'allow' });
+  }
+}
+
+/**
+ * A permission prompt: Allow / Deny on the card, plus what can be allowed for
+ * the session or the card's folder so it does not ask again. A deny tells Claude to carry
  * on without it, so the worker keeps going. Nothing printed (timeout, the
  * terminal answered, card moved away) leaves the terminal prompt as it is.
  */
 async function permissionOnBoard(store: Store, card: Task, input: HookInput, timeoutMs: number): Promise<PermissionOutput | null> {
   const name = input.tool_name ?? 'a tool';
+  const folder = card.folder ? store.folders().find((f) => f.id === card.folder && f.ownSession) ?? null : null;
+  const grants = grantsFor({ tool: name, suggestions: input.permission_suggestions }, { root: store.root, folder });
   const { messages } = store.askAll(
     card.id,
     [
@@ -269,6 +320,7 @@ async function permissionOnBoard(store: Store, card: Task, input: HookInput, tim
         header: 'Permission',
         options: [
           { label: ALLOW, description: 'Let Claude do this once' },
+          ...grants.map((g) => ({ label: g.label, description: g.description, grant: g.scope })),
           { label: DENY, description: 'Claude skips it and carries on; write why to steer it' },
         ],
       },
@@ -276,9 +328,19 @@ async function permissionOnBoard(store: Store, card: Task, input: HookInput, tim
     from(input),
   );
   const outcome = await awaitAnswers(store, card.id, messages, timeoutMs);
+  if (outcome.status === 'cancelled') {
+    return permit({
+      behavior: 'deny',
+      interrupt: false,
+      message: `The user took card #${card.number} away on the Ticketrail board. Stop working on it: run \`ticketrail check ${card.id}\` and do what it says.`,
+    });
+  }
   if (outcome.status !== 'answered') return null;
   const answer = outcome.answers[0].answer;
   const said = answer.text.trim();
+  // only a click counts here: typed words never give a lasting permission
+  const grant = grants.find((g) => answer.choices?.includes(g.label));
+  if (grant) return grantStanding(store, card, input, grant, folder);
   if (answer.choices?.includes(ALLOW) || said.toLowerCase() === ALLOW.toLowerCase()) return permit({ behavior: 'allow' });
   const reason = answer.choices?.includes(DENY) || said.toLowerCase() === DENY.toLowerCase() ? '' : said;
   return permit({
