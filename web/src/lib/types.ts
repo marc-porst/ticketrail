@@ -30,17 +30,18 @@ export {
   pendingQuestion,
 } from '../../../src/core/task.ts';
 export { formatBytes, isImage } from '../../../src/core/files.ts';
-export type { Folder, FolderColor } from '../../../src/core/folder.ts';
+export type { Folder, FolderColor, FolderPermissionMode } from '../../../src/core/folder.ts';
 export {
   FOLDER_COLORS,
   MAX_FOLDER_NAME,
   effectiveFolder,
+  folderWorkerName,
   laneOrder,
   normalizeFolders,
 } from '../../../src/core/folder.ts';
 export { modelLabel } from '../../../src/core/model.ts';
 
-export type { WaitingWorker, WorkerPresence } from '../../../src/core/presence.ts';
+export type { FolderSessionState, WaitingWorker, WorkerPresence } from '../../../src/core/presence.ts';
 export type { Skill, SkillSummary } from '../../../src/core/skills.ts';
 export type { Agent, AgentSummary } from '../../../src/core/agents.ts';
 export { AGENT_TEMPLATES } from '../../../src/core/agent-templates.ts';

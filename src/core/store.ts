@@ -13,8 +13,11 @@ import {
   FOLDER_COLORS,
   cleanFolderName,
   isFolderColor,
+  isFolderPermissionMode,
   laneOrder,
+  mayClaim,
   normalizeFolders,
+  type FolderPermissionMode,
 } from './folder.ts';
 import {
   type Attachment,
@@ -631,10 +634,13 @@ export class Store {
     writeJsonAtomic(this.paths.folders, { version: 1, folders });
   }
 
-  createFolder(input: { name: string; color?: FolderColor }): Folder {
+  createFolder(input: { name: string; color?: FolderColor; ownSession?: boolean }): Folder {
     return withLock(this.paths.boardLock, () => {
       const name = cleanFolderName(input.name);
       if (!name) throw refuse(400, 'A folder needs a name.');
+      if (input.ownSession !== undefined && readOwnSession(input.ownSession) === undefined) {
+        throw refuse(400, '"ownSession" must be true or false.');
+      }
       const folders = this.folders();
       if (folders.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
         throw refuse(409, `There is already a folder called "${name}".`);
@@ -646,6 +652,9 @@ export class Store {
         color: input.color && isFolderColor(input.color) ? input.color : FOLDER_COLORS[(folders.length + 1) % FOLDER_COLORS.length],
         order: orderLast(folders.map((f) => f.order)),
         createdAt: now(),
+        ownSession: readOwnSession(input.ownSession) ?? false,
+        sessionId: null,
+        permissionMode: 'default',
       };
       this.saveFolders([...folders, folder]);
       return folder;
@@ -655,7 +664,18 @@ export class Store {
   /** Rename, recolour, or reorder (between the `before`/`after` keys) a folder. */
   updateFolder(
     id: string,
-    changes: { name?: string; color?: FolderColor; before?: string | null; after?: string | null },
+    changes: {
+      name?: string;
+      color?: FolderColor;
+      before?: string | null;
+      after?: string | null;
+      ownSession?: boolean;
+      permissionMode?: FolderPermissionMode;
+      /** Forget the folder session's conversation: its next run starts a fresh one. */
+      resetSession?: boolean;
+      /** Set by the folder runner when it starts the folder's first session. */
+      sessionId?: string | null;
+    },
   ): Folder {
     return withLock(this.paths.boardLock, () => {
       const folders = this.folders();
@@ -676,6 +696,19 @@ export class Store {
       if (changes.before !== undefined || changes.after !== undefined) {
         folder.order = orderBetween(changes.before, changes.after);
       }
+      if (changes.ownSession !== undefined) {
+        const own = readOwnSession(changes.ownSession);
+        if (own === undefined) throw refuse(400, '"ownSession" must be true or false.');
+        folder.ownSession = own;
+      }
+      if (changes.permissionMode !== undefined) {
+        if (!isFolderPermissionMode(changes.permissionMode)) {
+          throw refuse(400, `Unknown permission mode "${changes.permissionMode}".`);
+        }
+        folder.permissionMode = changes.permissionMode;
+      }
+      if (changes.resetSession === true) folder.sessionId = null;
+      if (changes.sessionId !== undefined) folder.sessionId = changes.sessionId;
       this.saveFolders(folders);
       return folder;
     });
@@ -951,13 +984,15 @@ export class Store {
    * which the card records, and may pass `match` to take only the cards meant
    * for it; the lock means two workers never get the same card.
    */
-  claimNext(options: { worker?: string | null; match?: (task: Task) => boolean } = {}): Task | null {
-    const filter = options.match ?? (() => true);
-    const worker = options.worker || null;
-    // a card sent to a worker waits for exactly that worker, whatever its filter says
-    const match = (t: Task) => (t.worker ? t.worker === worker : filter(t));
+  claimNext(
+    options: { worker?: string | null; folder?: string | null; match?: (task: Task) => boolean } = {},
+  ): Task | null {
+    const who = { worker: options.worker || null, folder: options.folder || null, match: options.match ?? (() => true) };
+    const worker = who.worker;
     return withLock(this.paths.boardLock, () => {
       const folders = this.folders();
+      // own-session folders keep their cards for their own session; see mayClaim
+      const match = (t: Task) => mayClaim(t, folders, who);
       for (const column of QUEUE_COLUMNS) {
         // the same order the lane shows, so "top card first" is the top card you see
         const candidates = laneOrder(this.list().filter((t) => t.column === column && match(t)), folders);
@@ -1158,4 +1193,9 @@ export class Store {
       task.mode = mode;
     });
   }
+}
+
+/** `ownSession` as sent: a boolean, absent, or (anything else) undefined so the caller can refuse it. */
+function readOwnSession(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
 }

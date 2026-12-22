@@ -14,6 +14,22 @@ export interface WorkerPresence {
   lastSeen: string | null;
   /** Who those waiting workers are. Absent from an older server. */
   workers?: WaitingWorker[];
+  /** The sessions of folders that have their own, which the board server runs. Absent from an older server. */
+  folderSessions?: FolderSessionState[];
+}
+
+export type FolderSessionStatus = 'idle' | 'running' | 'error';
+
+/** What the board shows about one folder's own session. */
+export interface FolderSessionState {
+  folder: string;
+  status: FolderSessionStatus;
+  /** The Claude process while it runs. */
+  pid: number | null;
+  /** When the current run started, or the last error happened. */
+  since: string | null;
+  /** Why the last run failed, shown on the folder until a run succeeds. */
+  lastError: string | null;
 }
 
 export interface WaitingWorker {
@@ -22,6 +38,8 @@ export interface WaitingWorker {
   name: string | null;
   /** The `--only` filter as typed, or null when it takes any card. */
   filter: string | null;
+  /** `--folder`: the id of the folder this worker is the own session of. */
+  folder?: string | null;
   /** When this wait began. */
   since: string;
 }
@@ -44,17 +62,21 @@ function alive(pid: number): boolean {
  * there; a worker killed outright leaves it behind, which `workerPresence`
  * recognises by its age and its dead pid.
  */
-export function startHeartbeat(store: Store, who: { name?: string | null; filter?: string | null } = {}): () => void {
+export function startHeartbeat(
+  store: Store,
+  who: { name?: string | null; filter?: string | null; folder?: string | null } = {},
+): () => void {
   const dir = store.paths.workers;
   const file = path.join(dir, `${process.pid}.json`);
   const startedAt = new Date().toISOString();
   const name = who.name || null;
   const filter = who.filter || null;
+  const folder = who.folder || null;
   const beat = () => {
     try {
       fs.mkdirSync(dir, { recursive: true });
       const seenAt = new Date().toISOString();
-      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, name, filter, startedAt, seenAt, state: 'waiting' }));
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, name, filter, folder, startedAt, seenAt, state: 'waiting' }));
     } catch {
       /* presence is best effort: never let it break a worker */
     }
@@ -121,6 +143,7 @@ export function workerPresence(store: Store, now: number = Date.now()): WorkerPr
         startedAt?: string;
         name?: string | null;
         filter?: string | null;
+        folder?: string | null;
       };
       const at = Date.parse(beat.seenAt);
       if (!Number.isFinite(at) || now - at > STALE_MS || !alive(beat.pid)) {
@@ -131,6 +154,7 @@ export function workerPresence(store: Store, now: number = Date.now()): WorkerPr
         pid: beat.pid,
         name: typeof beat.name === 'string' && beat.name ? beat.name : null,
         filter: typeof beat.filter === 'string' && beat.filter ? beat.filter : null,
+        folder: typeof beat.folder === 'string' && beat.folder ? beat.folder : null,
         since: typeof beat.startedAt === 'string' ? beat.startedAt : beat.seenAt,
       });
       latest = Math.max(latest, at);

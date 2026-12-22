@@ -328,7 +328,8 @@ export default function App() {
       allTasks={snapshot?.tasks ?? []}
       onOpenCard={onOpenCard}
       folders={folders}
-      onCreateFolder={(name) => run(() => api!.createFolder(name))}
+      onCreateFolder={(name, options) => run(() => api!.createFolder(name, options))}
+      onUpdateFolder={(id, changes) => void run(() => api!.updateFolder(id, changes))}
       agents={agents}
       workers={snapshot?.workers?.workers ?? []}
       onManageAgents={() => {
@@ -637,6 +638,7 @@ export default function App() {
               draggingId={activeId}
               backlinks={backlinks}
               folders={folders}
+              folderSessions={snapshot.workers?.folderSessions}
               collapsed={collapsed}
               overFolderId={overFolder?.column === meta.id ? overFolder.above : null}
               compact={compact}
@@ -669,9 +671,11 @@ export default function App() {
           folders={folders}
           tasks={snapshot.tasks}
           onClose={() => setFoldersOpen(false)}
-          onCreate={(name) => run(() => api!.createFolder(name))}
+          sessions={snapshot.workers?.folderSessions ?? []}
+          onCreate={(name, options) => run(() => api!.createFolder(name, options))}
           onUpdate={(id, changes) => run(() => api!.updateFolder(id, changes))}
           onDelete={(id) => run(() => api!.deleteFolder(id))}
+          onStopSession={(id) => run(() => api!.stopFolderSession(id))}
         />
       )}
 

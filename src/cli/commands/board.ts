@@ -232,7 +232,8 @@ export function foldersCommand(store: Store): void {
 export function folderCommand(store: Store, args: Args, positional: string[]): void {
   const [action, ref, ...rest] = positional;
   const usage =
-    'Usage: ticketrail folder add "name" [--color sky] | rename <folder> "new name" | color <folder> <colour> | remove <folder>';
+    'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | ' +
+    'session <folder> on|off|reset | remove <folder>';
   const resolve = () => {
     const found = ref ? store.findFolder(ref) : null;
     if (!found) throw new Error(ref ? `No folder "${ref}"` : usage);
@@ -244,8 +245,8 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
       if (!name) throw new Error(usage);
       const color = flagString(args, 'color');
       if (color && !isFolderColor(color)) throw new Error(`Unknown colour "${color}". One of: ${FOLDER_COLORS.join(', ')}`);
-      const folder = store.createFolder({ name, color: color as any });
-      return console.log(`folder "${folder.name}" created  (${folder.id})`);
+      const folder = store.createFolder({ name, color: color as any, ownSession: flagBool(args, 'own-session') });
+      return console.log(`folder "${folder.name}" created  (${folder.id})${folder.ownSession ? ', runs in its own session' : ''}`);
     }
     case 'rename': {
       const folder = store.updateFolder(resolve().id, { name: rest.join(' ') });
@@ -256,6 +257,14 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
       if (!isFolderColor(color)) throw new Error(`Unknown colour "${color}". One of: ${FOLDER_COLORS.join(', ')}`);
       const folder = store.updateFolder(resolve().id, { color });
       return console.log(`folder "${folder.name}" is now ${folder.color}`);
+    }
+    case 'session': {
+      const [state] = rest;
+      if (state !== 'on' && state !== 'off' && state !== 'reset') throw new Error(usage);
+      const changes = state === 'reset' ? { resetSession: true } : { ownSession: state === 'on' };
+      const folder = store.updateFolder(resolve().id, changes);
+      if (state === 'reset') return console.log(`folder "${folder.name}": its next session starts fresh`);
+      return console.log(`folder "${folder.name}" ${folder.ownSession ? 'now runs in its own session' : 'is worked by any worker again'}`);
     }
     case 'remove': {
       const folder = resolve();

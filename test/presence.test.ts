@@ -37,7 +37,7 @@ describe('worker heartbeat', () => {
   it('says who is waiting and for which cards', () => {
     const stop = startHeartbeat(store, { name: 'fe', filter: 'label:frontend' });
     expect(workerPresence(store).workers).toEqual([
-      { pid: process.pid, name: 'fe', filter: 'label:frontend', since: expect.any(String) },
+      { pid: process.pid, name: 'fe', filter: 'label:frontend', folder: null, since: expect.any(String) },
     ]);
     stop();
   });

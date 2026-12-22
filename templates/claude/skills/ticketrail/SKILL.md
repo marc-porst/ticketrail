@@ -140,7 +140,8 @@ A card can also be **sent to one worker** (`task.worker`, the Worker picker in t
 `{{pk}} send <id> <worker|none>`). Only the worker with that name claims it, even if its filter
 would not match, and every other worker passes it by.
 
-Filter terms are `label:`, `agent:`, `folder:` and `type:`, comma-separated or repeated. Values of
+Filter terms are `label:`, `agent:`, `folder:` and `type:`, comma-separated or repeated (a
+folder with its own session is the exception: see Folders below). Values of
 one kind are alternatives and different kinds must all match; `none` matches a card with no agent,
 folder or type. Claims are locked, so two workers never take the same card. The card records the
 worker (`task.claimedBy`), and the board header lists who is waiting and who is on which card.
@@ -156,6 +157,20 @@ Folders (`task.folder`, with `folderName` in `next`) only organise the board. Th
 how you work a card, and a card with no folder is normal. Leave them alone unless the user
 asks. When you create a follow-up card, you can give it the same folder:
 `{{pk}} add "title" --folder "<name>"`.
+
+### Folders with their own session
+
+A folder can be set to **run with its own session** (`ownSession` in `{{pk}} folders`). Its cards
+are then claimed only by that folder's session, a Claude Code session the board server starts
+itself (`claude -p … --resume <the folder's session id>`) and that claims with
+`{{pk}} next --folder <id>`. So each such folder keeps its own context across its cards and never
+sees another folder's. Every other worker, whatever its `--only` filter or a card's Worker box
+says, passes those cards by. `next` says so with `folderSession` when you are such a session.
+
+If you are a folder session, claim only with your `--folder`. Run each ticketrail command as its own
+Bash call (those run without a prompt). When `next` says `none`, end your turn: the board starts
+you again when the folder gets its next card. The user turns this on with the checkbox when creating
+a folder, or `{{pk}} folder session <folder> on|off|reset`.
 
 
 ## Hooks

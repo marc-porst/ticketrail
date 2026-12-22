@@ -27,7 +27,16 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-const folder = (id: string, order: string): Folder => ({ id, name: id, color: 'sky', order, createdAt: '' });
+const folder = (id: string, order: string): Folder => ({
+  id,
+  name: id,
+  color: 'sky',
+  order,
+  createdAt: '',
+  ownSession: false,
+  sessionId: null,
+  permissionMode: 'default',
+});
 const card = (id: string, order: string, f: string | null = null, column: Task['column'] = 'implement') =>
   ({ id, order, number: 1, folder: f, column, title: id }) as Task;
 

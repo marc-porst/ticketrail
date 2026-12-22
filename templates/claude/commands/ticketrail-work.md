@@ -1,14 +1,14 @@
 ---
 description: Watch the Ticketrail board and work cards as they arrive
-argument-hint: [worker-name] [--only label:x,type:bug]
+argument-hint: [worker-name] [--only label:x,type:bug] [--folder <name>]
 ---
 
 Work the Ticketrail board. Follow the `ticketrail` skill for the full contract.
 
 Arguments: `$ARGUMENTS`. If they are not empty, you are a **named worker**: the first word is
-your name and the rest is your filter, e.g. `fe --only label:frontend`. Add
-`--worker <name>` and that `--only ...` to **every** `next` and `wait` call below, so you only
-claim and only wake for your cards. With no arguments, run the commands exactly as written.
+your name and the rest is your filter, e.g. `fe --only label:frontend` or `a --folder "Folder A"`.
+Add `--worker <name>` and that `--only ...` / `--folder ...` to **every** `next` and `wait` call
+below, so you only claim and only wake for your cards. With no arguments, run the commands exactly as written.
 
 Repeat this loop:
 

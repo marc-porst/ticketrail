@@ -4,7 +4,7 @@ import { Card } from './Card.tsx';
 import { FolderGroup } from './FolderGroup.tsx';
 import { ACCENT, cx } from '../lib/ui.ts';
 import type { Collapsed } from '../lib/useCollapsed.ts';
-import { effectiveFolder, needsUser, type ColumnMeta, type Folder, type Message, type Task } from '../lib/types.ts';
+import { effectiveFolder, needsUser, type ColumnMeta, type Folder, type FolderSessionState, type Message, type Task } from '../lib/types.ts';
 
 export function ColumnView({
   meta,
@@ -14,6 +14,7 @@ export function ColumnView({
   draggingId = null,
   backlinks,
   folders = [],
+  folderSessions = [],
   collapsed,
   overFolderId = null,
   compact = false,
@@ -32,6 +33,8 @@ export function ColumnView({
   backlinks?: Map<string, number>;
   /** The board's folders. With none, the lane is a flat list exactly as before. */
   folders?: Folder[];
+  /** Folder sessions the server runs, for the marker on own-session folders. */
+  folderSessions?: FolderSessionState[];
   collapsed?: Collapsed;
   /** While a folder is dragged: the folder in this lane it would land above. */
   overFolderId?: string | null;
@@ -193,6 +196,7 @@ export function ColumnView({
             onToggle={() => collapsed?.toggle(meta.id, folder.id)}
             insertBefore={overFolderId === folder.id}
             compact={compact}
+            session={folderSessions.find((x) => x.folder === folder.id)}
           >
             {inFolder.map(card)}
           </FolderGroup>

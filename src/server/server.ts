@@ -1,4 +1,4 @@
-import http, { type IncomingMessage } from 'node:http';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +27,7 @@ import { SseHub } from './sse.ts';
 import { sendSavedSession, sendSession, streamSession } from './session.ts';
 import { streamToFile } from './upload.ts';
 import { resolveWebRoot, serveStatic } from './static.ts';
+import { FolderRunner, type FolderRunnerOptions } from './folder-runner.ts';
 
 export interface ServerHandle {
   port: number;
@@ -34,7 +35,7 @@ export interface ServerHandle {
   close(): Promise<void>;
 }
 
-function snapshot(store: Store) {
+function snapshot(store: Store, runner?: FolderRunner | null) {
   return {
     title: store.projectName(),
     project: {
@@ -48,8 +49,13 @@ function snapshot(store: Store) {
     columns: COLUMNS.map((id) => ({ id, label: COLUMN_LABELS[id], hint: COLUMN_HINTS[id] })),
     folders: store.folders(),
     tasks: store.list(),
-    workers: workerPresence(store),
+    workers: presenceOf(store, runner),
   };
+}
+
+/** Worker heartbeats, plus the folder sessions the board runs itself. */
+function presenceOf(store: Store, runner?: FolderRunner | null) {
+  return { ...workerPresence(store), folderSessions: runner?.states() ?? [] };
 }
 
 /** How often the server re-reads worker heartbeats; expiry is time-based, so it has to poll. */
@@ -78,7 +84,16 @@ function isLoopback(req: IncomingMessage): boolean {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
 }
 
-export async function startServer(store: Store, options: { port?: number; host?: string } = {}): Promise<ServerHandle> {
+function refuseRemoteSession(res: ServerResponse): void {
+  sendJson(res, 403, {
+    error: 'A folder session runs Claude Code on the machine serving the board. Turn it on from a browser on that machine.',
+  });
+}
+
+export async function startServer(
+  store: Store,
+  options: { port?: number; host?: string; folderRunner?: FolderRunnerOptions | false } = {},
+): Promise<ServerHandle> {
   const config = store.config();
   const port = options.port ?? config.port;
   const host = options.host ?? '127.0.0.1';
@@ -89,6 +104,47 @@ export async function startServer(store: Store, options: { port?: number; host?:
   const stores = new Map<string, Store>([[defaultId, store]]);
   const watchers = new Map<string, BoardWatcher>();
   const presencePolls = new Map<string, NodeJS.Timeout>();
+  /** One folder runner per board: it starts the sessions of folders that have their own. */
+  const runners = new Map<string, FolderRunner>();
+  const tickTimers = new Map<string, NodeJS.Timeout>();
+
+  const runnerFor = (id: string, target: Store): FolderRunner | null => {
+    if (options.folderRunner === false) return null;
+    const existing = runners.get(id);
+    if (existing) return existing;
+    const runner = new FolderRunner(target, {
+      ...options.folderRunner,
+      onChange: () => hub.broadcastWorkers(id, presenceOf(target, runners.get(id))),
+    });
+    runners.set(id, runner);
+    runner.start();
+    // board changes are what bring a folder work, so the runner listens to them
+    watch(id, target);
+    return runner;
+  };
+
+  const snap = (target: Store) => snapshot(target, runners.get(projectId(target.root)));
+
+  /** A board needs a runner (and with it a watcher) only once it has a folder with its own session. */
+  const ensureRunner = (id: string, target: Store): void => {
+    try {
+      if (target.folders().some((f) => f.ownSession)) runnerFor(id, target);
+    } catch {
+      /* an unreadable folders.json: no runner until it reads again */
+    }
+  };
+
+  /** A burst of writes (a claim touches several files) is one look for work. */
+  const nudge = (id: string): void => {
+    const runner = runners.get(id);
+    if (!runner || tickTimers.has(id)) return;
+    const timer = setTimeout(() => {
+      tickTimers.delete(id);
+      runner.tick();
+    }, 300);
+    timer.unref?.();
+    tickTimers.set(id, timer);
+  };
 
   /** Resolve a project id to a board, or nothing if it is unknown or gone. */
   const storeFor = (id: string): Store | null => {
@@ -98,6 +154,7 @@ export async function startServer(store: Store, options: { port?: number; host?:
     if (!record || !isBoard(record.path)) return null;
     const resolved = new Store(record.path);
     stores.set(id, resolved);
+    ensureRunner(id, resolved);
     return resolved;
   };
 
@@ -105,15 +162,18 @@ export async function startServer(store: Store, options: { port?: number; host?:
   const watch = (id: string, target: Store): void => {
     if (watchers.has(id)) return;
     const watcher = new BoardWatcher(target).start();
-    watcher.on('board', (event: BoardEvent) => hub.broadcast(id, event));
+    watcher.on('board', (event: BoardEvent) => {
+      hub.broadcast(id, event);
+      nudge(id);
+    });
     watchers.set(id, watcher);
 
     // .runtime/ is a dot-dir the watcher skips, and a heartbeat expires without
     // any write at all, so presence is polled and pushed only when it changes.
-    let last = JSON.stringify(workerPresence(target));
+    let last = JSON.stringify(presenceOf(target, runners.get(id)));
     const poll = setInterval(() => {
       if (!hub.watching(id)) return;
-      const presence = workerPresence(target);
+      const presence = presenceOf(target, runners.get(id));
       const next = JSON.stringify(presence);
       if (next === last) return;
       last = next;
@@ -213,7 +273,7 @@ export async function startServer(store: Store, options: { port?: number; host?:
     sendJson(res, 200, { removed: { id: record.id, path: record.path } });
   });
 
-  router.get('/api/projects/:pid/board', board((s, { res }) => sendJson(res, 200, snapshot(s))));
+  router.get('/api/projects/:pid/board', board((s, { res }) => sendJson(res, 200, snap(s))));
 
   router.get(
     '/api/projects/:pid/settings',
@@ -243,7 +303,7 @@ export async function startServer(store: Store, options: { port?: number; host?:
     board((s, { res, params }) => {
       const id = params.pid ?? defaultId;
       watch(id, s);
-      hub.attach(id, res, snapshot(s));
+      hub.attach(id, res, snap(s));
     }),
   );
 
@@ -318,15 +378,32 @@ export async function startServer(store: Store, options: { port?: number; host?:
     '/api/projects/:pid/folders',
     board(async (s, { req, res }) => {
       const body = await readJsonBody(req);
-      sendJson(res, 201, s.createFolder({ name: body.name, color: body.color }));
+      if (body.ownSession === true && !isLoopback(req)) return refuseRemoteSession(res);
+      sendJson(res, 201, s.createFolder({ name: body.name, color: body.color, ownSession: body.ownSession }));
+      ensureRunner(projectId(s.root), s);
+      nudge(projectId(s.root));
     }),
   );
 
   router.patch(
     '/api/projects/:pid/folders/:fid',
     board(async (s, { req, res, params }) => {
-      const body = await readJsonBody(req);
+      const { sessionId: _ignored, ...body } = (await readJsonBody(req)) ?? {};
+      // a folder session runs Claude on this machine: only a browser on this machine may turn one on
+      if ((body.ownSession === true || body.permissionMode !== undefined) && !isLoopback(req)) {
+        return refuseRemoteSession(res);
+      }
       sendJson(res, 200, s.updateFolder(params.fid, body));
+      ensureRunner(projectId(s.root), s);
+      nudge(projectId(s.root));
+    }),
+  );
+
+  router.post(
+    '/api/projects/:pid/folders/:fid/session/stop',
+    board((s, { res, params }) => {
+      const runner = runners.get(projectId(s.root));
+      sendJson(res, 200, { stopped: runner?.stop(params.fid) ?? false });
     }),
   );
 
@@ -508,12 +585,12 @@ export async function startServer(store: Store, options: { port?: number; host?:
 
   // Aliases for the project this server was started in, so a page left open
   // from before projects existed keeps working.
-  router.get('/api/board', board((s, { res }) => sendJson(res, 200, snapshot(s))));
+  router.get('/api/board', board((s, { res }) => sendJson(res, 200, snap(s))));
   router.get(
     '/api/events',
     board((s, { res }) => {
       watch(defaultId, s);
-      hub.attach(defaultId, res, snapshot(s));
+      hub.attach(defaultId, res, snap(s));
     }),
   );
 
@@ -561,6 +638,11 @@ export async function startServer(store: Store, options: { port?: number; host?:
   });
 
   addProject(store.root);
+  ensureRunner(defaultId, store);
+  // boards on the switcher with folder sessions get theirs back without being opened first
+  for (const project of describeProjects()) {
+    if (project.id !== defaultId && !project.missing) storeFor(project.id);
+  }
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -574,6 +656,11 @@ export async function startServer(store: Store, options: { port?: number; host?:
   fs.writeFileSync(store.paths.serverInfo, JSON.stringify({ pid: process.pid, port: actualPort, url }, null, 2));
 
   const close = async () => {
+    for (const timer of tickTimers.values()) clearTimeout(timer);
+    tickTimers.clear();
+    // stop folder sessions first: their cards go back to their lanes while the board is still there
+    await Promise.all([...runners.values()].map((r) => r.close()));
+    runners.clear();
     for (const watcher of watchers.values()) await watcher.stop();
     watchers.clear();
     for (const poll of presencePolls.values()) clearInterval(poll);

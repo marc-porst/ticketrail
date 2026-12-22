@@ -3,6 +3,7 @@ import { Markdown } from './Markdown.tsx';
 import { Attachments } from './Attachments.tsx';
 import { RelatedCards } from './RelatedCards.tsx';
 import { QuestionOptions } from './QuestionOptions.tsx';
+import { OWN_SESSION_HINT } from './FoldersModal.tsx';
 import { lazyView } from '../lib/lazyView.tsx';
 import { ACCENT, FOLDER_TONE, clockTime, cx, labelTone, relativeTime } from '../lib/ui.ts';
 import { hasPrintableContent, openPrintView } from '../lib/print.tsx';
@@ -53,6 +54,7 @@ export function CardDetail({
   onOpenCard,
   folders = [],
   onCreateFolder,
+  onUpdateFolder,
   agents = [],
   onManageAgents,
   workers = [],
@@ -88,7 +90,9 @@ export function CardDetail({
   onOpenCard: (id: string) => void;
   folders?: Folder[];
   /** Resolves to the new folder, or null when it could not be made. */
-  onCreateFolder?: (name: string) => Promise<Folder | null>;
+  onCreateFolder?: (name: string, options: { ownSession: boolean }) => Promise<Folder | null>;
+  /** Switches the card's folder to its own session, or back. It applies to every card in the folder. */
+  onUpdateFolder?: (id: string, changes: { ownSession: boolean }) => void;
   /** The project's agents (.claude/agents), offered in the agent picker. */
   agents?: AgentSummary[];
   /** Opens the Agents view from the agent picker. */
@@ -191,6 +195,8 @@ export function CardDetail({
                 folders={folders}
                 onChange={(folder) => onPatch({ folder })}
                 onCreate={onCreateFolder}
+                cardCount={allTasks.filter((t) => t.folder === task.folder).length}
+                onToggleSession={onUpdateFolder && ((id, ownSession) => onUpdateFolder(id, { ownSession }))}
               />
             </Property>
             <Property label="Agent">
@@ -207,6 +213,7 @@ export function CardDetail({
                 value={task.worker ?? null}
                 workers={workers}
                 locked={running}
+                folderSession={folders.find((f) => f.id === task.folder && f.ownSession) ?? null}
                 onChange={(worker) => onPatch({ worker })}
               />
             </Property>
@@ -386,71 +393,149 @@ function TypeSelect({
 function FolderSelect({
   value,
   folders,
+  cardCount,
   onChange,
   onCreate,
+  onToggleSession,
 }: {
   value: string | null;
   folders: Folder[];
+  /** How many cards the selected folder holds: its session switch applies to all of them. */
+  cardCount: number;
   onChange: (folder: string | null) => void;
-  onCreate?: (name: string) => Promise<Folder | null>;
+  onCreate?: (name: string, options: { ownSession: boolean }) => Promise<Folder | null>;
+  onToggleSession?: (id: string, ownSession: boolean) => void;
 }) {
   const [naming, setNaming] = useState(false);
-  const [draft, setDraft] = useState('');
   const current = folders.find((f) => f.id === value) ?? null;
 
-  if (naming) {
-    const submit = async () => {
-      const name = draft.trim();
-      setNaming(false);
-      setDraft('');
-      if (!name || !onCreate) return;
-      const folder = await onCreate(name);
-      if (folder) onChange(folder.id);
-    };
+  if (naming && onCreate) {
     return (
+      <NewFolder
+        onCreate={onCreate}
+        onDone={(folder) => {
+          setNaming(false);
+          if (folder) onChange(folder.id);
+        }}
+      />
+    );
+  }
+
+  return (
+    <>
+      <span className="flex min-w-0 items-center gap-1">
+        {current && <span className={cx('ml-1.5 size-2 shrink-0 rounded-sm', FOLDER_TONE[current.color].dot)} />}
+        <select
+          value={current?.id ?? ''}
+          onChange={(e) => {
+            if (e.target.value === '__new') return setNaming(true);
+            onChange(e.target.value || null);
+          }}
+          aria-label="Folder"
+          className={cx(FIELD, current ? 'text-zinc-200' : 'text-zinc-500')}
+        >
+          <option value="">None</option>
+          {folders.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+          {onCreate && <option value="__new">New folder…</option>}
+        </select>
+      </span>
+      {current && onToggleSession && (
+        <OwnSessionBox
+          checked={current.ownSession}
+          onChange={(own) => onToggleSession(current.id, own)}
+          title={`${OWN_SESSION_HINT} Applies to ${cardCount === 1 ? 'the 1 card' : `all ${cardCount} cards`} in ${current.name}.`}
+        />
+      )}
+    </>
+  );
+}
+
+function OwnSessionBox({ checked, onChange, title }: { checked: boolean; onChange: (own: boolean) => void; title: string }) {
+  return (
+    <label className="flex cursor-pointer items-center gap-1.5 px-1.5 py-1 text-[11.5px] whitespace-nowrap text-zinc-400" title={title}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-sky-500" />
+      Own session
+    </label>
+  );
+}
+
+/** Names a new folder in place. Enter, Add or clicking elsewhere creates it; Escape or Cancel does not. */
+function NewFolder({
+  onCreate,
+  onDone,
+}: {
+  onCreate: (name: string, options: { ownSession: boolean }) => Promise<Folder | null>;
+  /** The new folder, or null when cancelled. */
+  onDone: (folder: Folder | null) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const [ownSession, setOwnSession] = useState(false);
+  // a ref, not state: Enter and the blur that follows it can land before a render
+  const settled = useRef(false);
+
+  const cancel = () => {
+    settled.current = true;
+    onDone(null);
+  };
+  const submit = async () => {
+    if (settled.current) return;
+    const name = draft.trim();
+    if (!name) return cancel();
+    settled.current = true;
+    const folder = await onCreate(name, { ownSession });
+    if (folder) onDone(folder);
+    else settled.current = false; // refused, a taken name say: keep what was typed
+  };
+
+  return (
+    <div
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) void submit();
+      }}
+      onMouseDown={(e) => {
+        // keep the focus in the name: Safari gives none to a clicked checkbox or button,
+        // which would read as leaving the box and create the folder too early
+        if (!(e.target instanceof HTMLInputElement && e.target.type === 'text')) e.preventDefault();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        // stop here so Escape cancels the name, not the whole drawer
+        e.nativeEvent.stopImmediatePropagation();
+        cancel();
+      }}
+    >
       <input
+        type="text"
         autoFocus
         value={draft}
         maxLength={MAX_FOLDER_NAME}
         placeholder="Folder name"
         aria-label="New folder name"
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => void submit()}
         onKeyDown={(e) => {
           if (e.key === 'Enter') void submit();
-          if (e.key === 'Escape') {
-            // stop here so Escape cancels the name, not the whole drawer
-            e.nativeEvent.stopImmediatePropagation();
-            setNaming(false);
-            setDraft('');
-          }
         }}
         className="w-full rounded-md border border-sky-500 bg-transparent px-1.5 py-1 text-[12px] text-zinc-200 focus:outline-none"
       />
-    );
-  }
-
-  return (
-    <span className="flex min-w-0 items-center gap-1">
-      {current && <span className={cx('ml-1.5 size-2 shrink-0 rounded-sm', FOLDER_TONE[current.color].dot)} />}
-      <select
-        value={current?.id ?? ''}
-        onChange={(e) => {
-          if (e.target.value === '__new') return setNaming(true);
-          onChange(e.target.value || null);
-        }}
-        aria-label="Folder"
-        className={cx(FIELD, current ? 'text-zinc-200' : 'text-zinc-500')}
-      >
-        <option value="">None</option>
-        {folders.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.name}
-          </option>
-        ))}
-        {onCreate && <option value="__new">New folder…</option>}
-      </select>
-    </span>
+      <OwnSessionBox checked={ownSession} onChange={setOwnSession} title={OWN_SESSION_HINT} />
+      <div className="flex gap-1 text-[11.5px]">
+        <button
+          type="button"
+          onClick={() => void submit()}
+          disabled={!draft.trim()}
+          className="rounded-md bg-sky-500/15 px-2 py-0.5 font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+        >
+          Add
+        </button>
+        <button type="button" onClick={cancel} className="rounded-md px-2 py-0.5 text-zinc-500 hover:bg-white/5 hover:text-zinc-200">
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -518,12 +603,28 @@ function WorkerSelect({
   workers,
   onChange,
   locked,
+  folderSession,
 }: {
   value: string | null;
   workers: WaitingWorker[];
   onChange: (worker: string | null) => void;
   locked?: boolean;
+  /** The card's folder, when it runs in its own session: that session alone takes the card. */
+  folderSession?: Folder | null;
 }) {
+  if (folderSession) {
+    return (
+      <select
+        value=""
+        disabled
+        aria-label="Worker"
+        title={`Cards in ${folderSession.name} run in that folder's own session, and no other worker takes them`}
+        className={cx(FIELD, 'text-sky-300')}
+      >
+        <option value="">{folderSession.name}'s session</option>
+      </select>
+    );
+  }
   const named = [...new Map(workers.filter((w) => w.name).map((w) => [w.name!, w])).values()];
   const offline = !!value && !named.some((w) => w.name === value);
   return (

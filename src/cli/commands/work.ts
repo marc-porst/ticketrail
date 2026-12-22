@@ -8,7 +8,8 @@ import { printJson, textInput } from '../io.ts';
 import { relatedContext, withPaths } from './attach.ts';
 import { agentExists, readAgent } from '../../core/agents.ts';
 import { describeFilter, isEmptyFilter, matchesFilter, parseFilter, type WorkFilter } from '../../core/filter.ts';
-import { findWorktree } from '../../core/paths.ts';
+import { folderWorkerName, mayClaim, type Folder } from '../../core/folder.ts';
+import { envVar, findWorktree } from '../../core/paths.ts';
 import { ensureHooks } from '../../core/board-init.ts';
 import { describeNews, hasNews, markSeen, unseenNews } from '../../core/news.ts';
 
@@ -51,35 +52,44 @@ export function codeChanged(script: string | undefined = process.argv[1]): () =>
 
 const UPDATED_NOTE = 'ticketrail was updated while this worker waited. Run next again; it uses the new version.';
 
-/** `--worker <name>` and `--only <filter>`: who this worker is and which cards it takes. */
+/** `--worker <name>`, `--only <filter>` and `--folder <name>`: who this worker is and which cards it takes. */
 interface WorkerSpec {
   name: string | null;
   filter: WorkFilter | null;
   /** The filter as the board header shows it. */
   label: string | null;
+  /** `--folder`: this worker is that folder's own session, and takes only its cards. */
+  folder: Folder | null;
 }
 
 function workerSpec(store: Store, args: Args): WorkerSpec {
-  const name = flagString(args, 'worker') ?? null;
+  let name = flagString(args, 'worker') ?? null;
   if (name !== null && !isWorkerName(name)) {
     throw new Error(`"${name}" is not a usable worker name: letters, digits, ".", "_" and "-", at most 40 characters`);
   }
   const folders = store.folders();
+  const folderRef = flagString(args, 'folder');
+  let folder: Folder | null = null;
+  if (folderRef !== undefined) {
+    folder = store.findFolder(folderRef);
+    if (!folder) throw new Error(`No folder "${folderRef}" for --folder. See: ticketrail folders`);
+    name ??= folderWorkerName(folder);
+  }
   const filter = parseFilter(flagList(args, 'only'), folders);
-  if (isEmptyFilter(filter)) return { name, filter: null, label: null };
-  return { name, filter, label: describeFilter(filter, folders) };
+  const parts = [folder ? `folder:${folder.name}` : '', isEmptyFilter(filter) ? '' : describeFilter(filter, folders)].filter(Boolean);
+  return { name, filter: isEmptyFilter(filter) ? null : filter, label: parts.join(',') || null, folder };
 }
 
-/** The worker's filter alone; claimNext adds the rule for cards sent to a worker. */
+/** The worker's filter alone; mayClaim adds the rules for sent cards and own-session folders. */
 function matcher(spec: WorkerSpec): (task: Task) => boolean {
   const filter = spec.filter;
   return filter ? (task) => matchesFilter(task, filter) : () => true;
 }
 
 /** Would this worker claim the card? The same rule claimNext applies, for `wait`. */
-function claimable(spec: WorkerSpec): (task: Task) => boolean {
-  const filter = matcher(spec);
-  return (task) => (task.worker ? task.worker === spec.name : filter(task));
+function claimable(spec: WorkerSpec): (task: Task, folders: Folder[]) => boolean {
+  const who = { worker: spec.name, folder: spec.folder?.id ?? null, match: matcher(spec) };
+  return (task, folders) => mayClaim(task, folders, who);
 }
 
 const DEFAULT_TIMEOUT_S = 500; // stays under the 600s ceiling of Claude Code's Bash tool
@@ -97,17 +107,18 @@ function timeoutMs(args: Args): number {
 export async function waitCommand(store: Store, args: Args): Promise<void> {
   const seconds = Math.max(0, flagNumber(args, 'timeout', 0));
   const spec = workerSpec(store, args);
-  const match = claimable(spec);
+  const claims = claimable(spec);
   const updated = codeChanged();
   // a filtered worker is only woken by cards it would actually claim
   const probe = (): { updated: true } | { implement: number; plan: number } | null => {
     if (updated()) return { updated: true };
-    const implement = store.column('implement').filter(match).length;
-    const plan = store.column('plan').filter(match).length;
+    const folders = store.folders();
+    const implement = store.column('implement').filter((t) => claims(t, folders)).length;
+    const plan = store.column('plan').filter((t) => claims(t, folders)).length;
     return implement || plan ? { implement, plan } : null;
   };
   // the heartbeat is what lights up "worker ready" in the board header
-  const stop = startHeartbeat(store, { name: spec.name, filter: spec.label });
+  const stop = startHeartbeat(store, { name: spec.name, filter: spec.label, folder: spec.folder?.id ?? null });
   let ready: Awaited<ReturnType<typeof probe>>;
   try {
     ready = await waitFor(store, probe, seconds === 0 ? Infinity : seconds * 1000);
@@ -120,12 +131,23 @@ export async function waitCommand(store: Store, args: Args): Promise<void> {
 }
 
 /**
+ * Has the user turned off "own session" on the folder whose session this is?
+ * Then it takes no more cards: ordinary workers do now. Only for a session the
+ * board started (it sets the variable); a terminal worker may name any folder.
+ */
+function switchedOff(store: Store, spec: WorkerSpec): boolean {
+  if (!spec.folder || envVar('FOLDER_SESSION') !== spec.folder.id) return false;
+  return !store.folders().some((f) => f.id === spec.folder!.id && f.ownSession);
+}
+
+/**
  * Claim the next card a worker can act on. A card naming an agent whose file is
  * gone goes straight back to the user rather than being worked by the wrong hands.
  */
 function claimWorkable(store: Store, spec: WorkerSpec): Task | null {
+  if (switchedOff(store, spec)) return null;
   for (;;) {
-    const task = store.claimNext({ worker: spec.name, match: matcher(spec) });
+    const task = store.claimNext({ worker: spec.name, folder: spec.folder?.id ?? null, match: matcher(spec) });
     if (!task?.agent || agentExists(store.root, task.agent)) return task;
     store.fail(
       task.id,
@@ -157,7 +179,7 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
   if (flagBool(args, 'wait')) {
     // a long wait must not claim with code that has since been replaced
     const updated = codeChanged();
-    const stop = startHeartbeat(store, { name: spec.name, filter: spec.label });
+    const stop = startHeartbeat(store, { name: spec.name, filter: spec.label, folder: spec.folder?.id ?? null });
     let got: Task | 'updated' | null;
     try {
       got = await waitFor<Task | 'updated'>(store, () => (updated() ? 'updated' : claimWorkable(store, spec)), timeoutMs(args));
@@ -193,6 +215,14 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
         }
       : {}),
     ...(folder ? { folderName: folder.name } : {}),
+    ...(spec.folder
+      ? {
+          folderSession: { id: spec.folder.id, name: spec.folder.name },
+          folderSessionNote:
+            `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; ` +
+            'cards from other folders never come here. Keep claiming with the same --folder flag.',
+        }
+      : {}),
     ...(task.attachments.length
       ? { attachmentNote: `This card has ${task.attachments.length} file(s). Read each attachments[].path before you start.` }
       : {}),
