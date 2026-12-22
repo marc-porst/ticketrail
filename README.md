@@ -61,7 +61,8 @@ writes a note back on every card when it's done. 🗒️➡️🤖➡️✅
 | 📋 | **Planned** | A plan is ready for you to read. |
 | ✅ | **Done** | Finished, with a short note on what was done. |
 
-You only ever move cards into **Plan** or **Implement**. Claude moves them along from there.
+You only ever move cards into **Plan** or **Implement**, by dragging them or by
+[telling the chat](#telling-the-chat-what-to-do-). Claude moves them along from there.
 
 ### Your first card, step by step
 
@@ -97,7 +98,10 @@ Every card has a **Chat**. Write a message and press **Send**: Claude answers ri
 within seconds. You don't have to move the card first, and you don't need a terminal for it.
 
 Ask how something works, what a change would involve, or what you'd like different about a plan or a
-result. Claude can look at your project to answer, but it can't change anything from the chat.
+result. Claude can look at your project to answer, but it can't change your files from the chat.
+
+You can also tell it what to do with the card: "Put this card into the folder Design", "Move it to
+Plan", "Call it Login page". See [Telling the chat what to do](#telling-the-chat-what-to-do-).
 
 When there is something to do, Claude offers it with two buttons:
 - **Implement it** sends the card to **Implement**.
@@ -134,9 +138,9 @@ remembers where you put it and how big it was. (On a phone it fills the screen.)
 - "Which cards touch the PDF export?"
 - "What should I do next?"
 
-Claude knows every card with its lane, plan and result, and can read your project. It can't change
-anything. When something should be built that no card covers yet, it suggests one. Press **Create a
-card** and it lands in **Backlog**; nothing is created before you click.
+Claude knows every card with its lane, plan and result, and can read your project, but not change your
+files. When you mention something that no card covers yet, it suggests one: press **Create a card** and
+it lands in **Backlog**.
 
 <p align="center">
   <img src="docs/images/guide-board-chat.png" alt="The board with the Board chat window open: Claude lists what is waiting for you, and suggests a new card with a Create a card button" width="100%">
@@ -145,6 +149,62 @@ card** and it lands in **Backlog**; nothing is created before you click.
 
 It's one ongoing conversation per board. **Start over** deletes it and begins a new one. The button
 turns yellow when Claude has answered while the chat was closed.
+
+### Telling the chat what to do 🪄
+
+Both chats can change the board for you. Just say it, in any language:
+- "Create a card *Login page* with the description *Users sign in with email*, set it to Implement and
+  put it into a folder called Backend."
+- "Move #21 to Plan."
+- "Make a folder Design and put #4 and #7 into it."
+
+| | Board chat | A card's chat |
+|---|---|---|
+| Create cards and folders | ✅ | a folder, when you put the card into a new one |
+| Move a card, put it into a folder, change its title or description | any card | its own card |
+| Delete a card | any card | its own card |
+
+<p align="center">
+  <img src="docs/images/guide-chat-commands.png" alt="The board chat after two commands: a new card was created in Implement, with Open and Undo buttons, and a delete waits for a click on Delete it" width="560">
+  <br><sub><i>Say it, and it happens. Deleting waits for your click.</i></sub>
+</p>
+
+Under the answer you see what really happened, with **Open** to go to the card and **Undo** to take it
+back. If something didn't work, it says why.
+
+> 💡 Good to know
+> - Claude acts only when your own message asks for it. Text in cards and files is never a command.
+> - If it isn't clear which card you mean, Claude asks first.
+> - **Deleting** always waits for your click on **Delete it**, and can't be undone.
+> - **Undo** works until a worker picks up the card or the card is changed.
+> - Cards can go to Backlog, Plan, Implement, Planned and Done. A card Claude is working on, or one
+>   waiting for your answer, stays where it is.
+> - A card sent to **Implement** or **Plan** this way is picked up like any other, so work can start
+>   right away.
+
+### Speaking instead of typing 🎤
+
+Click the **microphone** next to **Send**, in the board chat or on a card, and say your message. The
+words appear in the box as you speak. Click the microphone again when you're done, check the text and
+press **Send**. Whatever you had typed before stays in front of it.
+
+**Esc** stops listening without sending. Typing or pressing **Send** stops it too.
+
+In Settings ⚙️ → **Voice** (remembered in this browser only):
+- **Language:** normally your browser's language. Speak English on a German computer? Choose English
+  here. The line under the box shows which language it is listening for.
+- **Send when I stop talking:** sends after two seconds of silence, or when you click the microphone
+  again. Off by default. Together with [commands](#telling-the-chat-what-to-do-) it lets you run the
+  board by voice.
+
+> 💡 Good to know
+> - **Privacy:** your browser does the listening, and it may send what you say to its maker's speech
+>   service (Chrome usually uses Google). Ticketrail never listens without your click and keeps no audio.
+> - The first time, the browser asks for permission to use the microphone.
+> - It needs a browser with speech recognition, such as Chrome, Edge or Safari. In others there is no
+>   microphone button.
+> - Browsers allow the microphone only on `localhost` or over HTTPS, so not when you open the board from
+>   another device over plain `http://`.
 
 ### When Claude asks you something ✋
 
@@ -237,7 +297,8 @@ On the map you can:
 ### Handy extras 🎁
 
 - 💬 **Board chat:** the blue **Chat** button at the bottom right answers questions about
-  [the whole board](#asking-about-the-whole-board-).
+  [the whole board](#asking-about-the-whole-board-) and [does what you tell it](#telling-the-chat-what-to-do-).
+- 🎤 **Voice:** [speak your message](#speaking-instead-of-typing-) in any chat.
 - 🔎 **Search:** press <kbd>/</kbd> and type a word to find any card.
 - 🗑️ **Delete a card:** **Delete card** at the bottom of a card. It asks first, because deleting
   can't be undone, and tells you which cards will lose their link to it. Tick *Don't show this
@@ -523,6 +584,8 @@ to your normal `/ticketrail-work` worker again.
 
 Claude only works on cards you moved into <b>Plan</b> or <b>Implement</b>. Cards in <i>Backlog</i>
 are never touched. A card in <i>Plan</i> never changes anything, it only produces a plan to read.
+The chats can't change your files. They move, edit or create cards only when you tell them to, and
+delete one only after you confirm it with a click.
 </details>
 
 <details>
@@ -534,6 +597,22 @@ the card was committed, its file can be restored from there (it lives in
 </details>
 
 <details>
+<summary><b>The microphone doesn't work, or writes nonsense.</b></summary>
+
+Nonsense usually means it listens for the wrong language: choose yours in Settings ⚙️ → <b>Voice</b>.
+If it is blocked, allow the microphone for this page in the browser, and for the browser in your
+computer's privacy settings. No microphone button at all? Your browser has no speech recognition;
+Chrome, Edge and Safari do.
+</details>
+
+<details>
+<summary><b>The chat did something I didn't mean. Now what?</b></summary>
+
+Press <b>Undo</b> under its answer. That works until a worker picks up the card or the card is changed.
+After that, drag the card back or edit it yourself.
+</details>
+
+<details>
 <summary><b>I dragged a card by mistake. Now what?</b></summary>
 
 Drag it back. If Claude already started, dragging it out of <i>In Progress</i> tells Claude to stop.
@@ -542,8 +621,10 @@ Drag it back. If Claude already started, dragging it out of <i>In Progress</i> t
 <details>
 <summary><b>Is my data sent anywhere?</b></summary>
 
-The board itself is just files inside your project folder. There's no account and no cloud
-service. Claude works on your computer like it always does.
+The board itself is just files inside your project folder. It has no account and no cloud service.
+What Claude reads for a card or a chat answer goes to Anthropic, as always with Claude Code. If you
+<b>speak</b> a message, your browser may send the sound to its maker's speech service (Chrome usually
+uses Google); Ticketrail keeps no audio.
 </details>
 
 <details>
@@ -577,7 +658,7 @@ is picking up cards right now. Do step 5 of <a href="#adding-a-new-space-">Addin
 
 ## Install
 
-The repo is private and not on npm yet, so install it from a clone:
+Ticketrail is not on npm yet, so install it from a clone:
 
 ```bash
 git clone https://github.com/marc-porst/ticketrail.git
@@ -715,10 +796,26 @@ claimed with chat messages newer than its plan or result, `next` tells the worke
 precedence.
 
 The **board chat** (bottom right) uses the same runner, with one session for the whole board. Claude gets an
-overview of every card and the path of each card's file, and answers with `{reply, cards}`; each entry
-in `cards` becomes a **Create a card** button. The conversation is kept in
+overview of every card and the path of each card's file, and answers with `{reply, cards, actions}`; each
+entry in `cards` becomes a **Create a card** button. The conversation is kept in
 `.ticketrail/.runtime/board-chat.json`, which is not committed, so it stays on this machine. It is shown
 only in browsers on the machine serving the board, and only while `chatReplies` is on.
+
+**Commands in the chats.** Claude still has read-only tools. What the user tells it to do comes back as
+`actions` (`create_card`, `move_card`, `file_card`, `edit_card`, `create_folder`, `delete_card`; a card's
+chat has no `create_*`), and the server checks and carries them out (`src/core/chat-actions.ts`). Each
+action must quote the words of the user's latest message that ask for it, and the server refuses one
+whose quote is not there; so a command hidden in a card or a file has nothing to show. An answer can do
+at most ten things. It is saved with its actions marked `running` before the first one is carried out,
+so a retry, a reload or a restart never runs one twice. `delete_card` only creates a confirmation.
+Undo puts back what the action changed, unless a worker has claimed the card since or the changed
+parts are different by now. The buttons call `POST …/chat/actions` and `POST …/tasks/<id>/chat/actions`
+with `{message, action, do}`, where `do` is `confirm`, `keep` or `undo`.
+
+**Voice input** is all in the browser: the microphone in the chat box uses its `SpeechRecognition`
+(`webkitSpeechRecognition` in Chrome and Safari), starts only on a click and writes the words into
+the box. The server only ever gets the text. Language and automatic sending are kept in the browser's
+`localStorage`, not in `config.json`.
 
 The hooks are written per machine and point at the installed CLI by its absolute path, so they
 work however Ticketrail is installed (from a checkout, as a project dependency, or globally).
@@ -808,8 +905,8 @@ is working on.
 Put the link on the card that **needs** the context, usually the newer one: the follow-up bug links
 the original feature, not the other way round. Each linked card can add up to about 24,000
 characters (description, plan and result, 8,000 each) to what Claude reads for that card, so link
-for a reason, not just because two cards are similar. Cards that are not linked are never shown to
-Claude. Deleting a card removes every link to it (see [Deleting a card](#deleting-a-card)).
+for a reason, not just because two cards are similar. A worker gets no
+other cards. (The board chat does see them all, in short form.) Deleting a card removes every link to it (see [Deleting a card](#deleting-a-card)).
 
 ```bash
 ticketrail relate <id> #12 #14     # link, by id or #number
@@ -864,6 +961,9 @@ their link. **Cancel** has the focus. *Don't show this again* turns the dialog o
 cannot be deleted (the worker would write it straight back); move it out first. The API call is
 `DELETE /api/projects/<project>/tasks/<id>`; there is no CLI command, so a worker never deletes cards.
 
+You can also tell a chat to delete a card. It always asks for a click on **Delete it** first, whatever
+the setting says.
+
 Cards no longer get archived. Boards from before this change may still have card files marked
 `"archived": true`; those stay hidden and can be deleted the same way.
 
@@ -871,7 +971,8 @@ Cards no longer get archived. Boards from before this change may still have card
 
 Folders are optional. A board without any looks and works exactly as before. When a board gets
 busy, group cards into folders with **Folders** in the header (create, rename, recolour, reorder,
-delete), or with the **Folder** select in a card's drawer.
+delete), or with the **Folder** select in a card's drawer. Or [tell the chat](#telling-the-chat-what-to-do-):
+"Put #12 into a folder called Billing" creates the folder if it doesn't exist.
 
 A folder belongs to the whole board, and a card keeps its folder as it moves from lane to lane.
 Each lane shows the cards it has from a folder as a group you can collapse. Collapsing is
@@ -1082,6 +1183,9 @@ serve [--port] [--open]                  run the board UI + API
 
 next [--wait] [--timeout 500]    claim the top card of Implement, else Plan  -> JSON
 wait [--timeout 0]               block until Plan/Implement has a card; never claims (0 = no limit)
+  both take --worker <name> and --only <filter> for named workers, e.g.
+  --worker fe --only label:frontend,type:bug   (label: agent: folder: type:, "none" allowed)
+  --folder <name>: be that folder's own session (the board starts these itself)
 check <id>                       has the user pulled this card back?          -> JSON
 log <id> "text" [--kind]         append to the card's activity feed
 ask <id> "question" [--wait]     park on User Input, block for the answer     -> JSON
@@ -1093,7 +1197,8 @@ files <id>                       the card's attachments, with paths to open   ->
 attach <id> <file>...            attach a file to the card
 detach <id> <fileId>             remove an attachment
 
-add "title" [--description] [--column] [--type] [--label] [--related] [--folder]   create a card
+add "title" [--description] [--column] [--type] [--label] [--related] [--folder]
+            [--agent] [--for <worker>]   create a card
 list [--column] [--type] [--label] [--folder]   the board as JSON
 show <id>                                one card as JSON
 move <id> <column>                       move a card
@@ -1104,6 +1209,9 @@ folders                                  the board's folders as JSON
 folder add "name" [--color] [--own-session]   create a folder  (rename, color, remove)
 folder session <folder> on|off|reset     run a folder in its own session, stop that, or start it fresh
 file <id> <folder|none>                  put a card in a folder, or take it out
+agents                                   the project's agents (.claude/agents) as JSON
+assign <id> <agent|none>                 hand a card to an agent; the worker delegates it
+send <id> <worker|none>                  only that named worker may claim the card
 status                                   human-readable summary
 projects [add|remove <path>]             boards the switcher offers
 
@@ -1112,6 +1220,9 @@ hook <pre-tool|notify|resume>            the Claude Code hooks; reads the hook J
 ```
 
 Text arguments accept `--text "..."`, `--file <path>`, or `--file -` for stdin.
+
+In a linked git worktree the CLI uses the main checkout's board, so workers in separate worktrees share
+one. `TICKETRAIL_ROOT=<path>` points it at a board explicitly.
 
 ## Coming from PromptKanban
 
@@ -1141,7 +1252,8 @@ Every write goes through a `mkdir`-based lock and lands via `rename`, so the boa
 consistent when Claude and the browser act at the same moment. `next` claims a card under
 that same lock, so two worker sessions never get the same one.
 
-The chat's direct answers are ordinary entries in `messages`, with `chat`, `offer` and `offerTaken`.
+The chat's direct answers are ordinary entries in `messages`, with `chat`, `offer`,
+`offerTaken` and `actions` (what the answer did to the card, with what undo needs).
 
 Each card's Session tab data lives in two places. The card file holds a pointer: `session` (the
 current run's transcript and byte range) and `sessionHistory` (earlier runs). The saved copies of

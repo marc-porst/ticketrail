@@ -64,6 +64,8 @@ export const renameProject = (id: string, title: string) =>
 export const deleteProject = (id: string) =>
   request<{ removed: { id: string; path: string } }>(`/api/projects/${id}`, { method: 'DELETE' });
 
+export type ActionClick = 'confirm' | 'keep' | 'undo';
+
 /** Every call is scoped to one board, so the switcher cannot cross the wires. */
 export function apiFor(projectId: string) {
   const base = `/api/projects/${projectId}`;
@@ -107,6 +109,13 @@ export function apiFor(projectId: string) {
   /** Create a card Claude suggested there. */
   createFromBoardChat: (message: string, index: number) =>
     request<Task>(`${base}/chat/cards`, { method: 'POST', body: JSON.stringify({ message, index }) }),
+
+  /** A button under what a chat answer did; `card` is null in the board chat. */
+  settleChatAction: (card: string | null, message: string, action: string, what: ActionClick) =>
+    request<{ ok: true }>(`${base}${card ? `/tasks/${card}` : ''}/chat/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ message, action, do: what }),
+    }),
 
   /** Remove a card's sessions, history and saved copies. */
   clearSession: (id: string) => request<Task>(`${base}/tasks/${id}/session`, { method: 'DELETE' }),

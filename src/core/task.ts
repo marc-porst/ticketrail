@@ -1,3 +1,4 @@
+import { normalizeActions, type ChatAction } from './chat-action.ts';
 import { isSkillName } from './skill-rules.ts';
 
 export const COLUMNS = [
@@ -158,6 +159,8 @@ export interface Message {
   offer?: true;
   /** What the user started from that offer. */
   offerTaken?: Mode;
+  /** What this chat answer did to the card, on the user's word. */
+  actions?: ChatAction[];
 }
 
 /** The Claude Code session that answers a card's chat, and how far it has read. */
@@ -369,6 +372,7 @@ export function normalizeTask(raw: any, fallbackId: string): Task {
     messages: Array.isArray(raw?.messages)
       ? raw.messages.map((m: any, i: number) => {
           const options = normalizeOptions(m?.options);
+          const actions = normalizeActions(m?.actions);
           const choices = Array.isArray(m?.choices) ? m.choices.filter((c: unknown) => typeof c === 'string') : [];
           return {
             id: typeof m?.id === 'string' ? m.id : `m${i}`,
@@ -389,6 +393,7 @@ export function normalizeTask(raw: any, fallbackId: string): Task {
             ...(m?.chat === true ? { chat: true as const } : {}),
             ...(m?.offer === true ? { offer: true as const } : {}),
             ...(m?.offerTaken === 'plan' || m?.offerTaken === 'implement' ? { offerTaken: m.offerTaken } : {}),
+            ...(actions.length ? { actions } : {}),
           };
         })
       : [],

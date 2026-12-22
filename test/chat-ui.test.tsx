@@ -14,7 +14,7 @@ const offer = { id: 'm2', at, role: 'claude', text: 'Yes, in **print.tsx**. Shal
 
 function show(raw: Record<string, unknown> = {}, chat: Partial<ChatControls> = {}) {
   const task = normalizeTask({ id: 't1', number: 1, title: 'Export', messages: [{ id: 'm1', at, role: 'user', text: 'CSV?' }, offer], ...raw }, 't1');
-  const controls: ChatControls = { direct: true, state: null, unattended: false, onStart: vi.fn(), onStop: vi.fn(), onRetry: vi.fn(), ...chat };
+  const controls: ChatControls = { direct: true, state: null, unattended: false, onStart: vi.fn(), onAct: vi.fn(() => Promise.resolve()), onStop: vi.fn(), onRetry: vi.fn(), ...chat };
   const onReply = vi.fn();
   render(
     <CardDetail
@@ -43,6 +43,19 @@ describe('direct chat', () => {
     expect(screen.getByText('print.tsx').tagName).toBe('STRONG');
     fireEvent.click(screen.getByRole('button', { name: 'Make a plan first' }));
     expect(controls.onStart).toHaveBeenCalledWith('plan');
+  });
+
+  it('shows what an answer did to the card, with an undo while that works', () => {
+    const action = { id: 'a1', at, state: 'done', text: 'Moved #1 Export to Plan', card: 't1', before: { column: 'backlog' }, after: { column: 'plan' } };
+    const messages = [{ id: 'm3', at, role: 'claude', text: 'On it.', chat: true, actions: [action] }];
+    const { controls } = show({ column: 'plan', messages });
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(controls.onAct).toHaveBeenCalledWith('m3', 'a1', 'undo');
+    cleanup();
+    show({ column: 'in-progress', messages });
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(screen.getByText(/a worker has picked up the card/)).toBeTruthy();
   });
 
   it('shows what was started, no longer clickable', () => {

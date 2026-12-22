@@ -337,6 +337,7 @@ export default function App() {
         state: snapshot?.chat?.find((c) => c.task === task.id) ?? null,
         unattended: nobodyToWork(task, folders, snapshot?.workers, snapshot?.tasks ?? []),
         onStart: (mode) => void run(() => api!.startFromChat(task.id, mode).then((t) => (refresh(), t))),
+        onAct: (message, action, what) => run(() => api!.settleChatAction(task.id, message, action, what).then((r) => (refresh(), r))),
         onStop: () => void run(() => api!.stopChat(task.id)),
         onRetry: () => void run(() => api!.retryChat(task.id)),
       }}
@@ -710,6 +711,7 @@ export default function App() {
           messages={snapshot.boardChat ?? []}
           state={boardChatState}
           tasks={snapshot.tasks}
+          folders={folders}
           draft={boardChat.draft}
           onDraft={boardChat.setDraft}
           onSend={(text) =>
@@ -719,6 +721,7 @@ export default function App() {
           onStop={() => void run(() => api.stopBoardChat())}
           onRetry={() => void run(() => api.retryBoardChat())}
           onCreate={(message, index) => run(() => api.createFromBoardChat(message, index).then((t) => (refresh(), t)))}
+          onAct={(message, action, what) => run(() => api.settleChatAction(null, message, action, what).then((r) => (refresh(), r)))}
           onOpenCard={setOpenId}
           onClear={() => void run(() => api.clearBoardChat())}
           onClose={() => boardChat.setOpen(false)}

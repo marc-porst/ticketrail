@@ -19,12 +19,13 @@ function show(messages: BoardMessage[]) {
     onStop: vi.fn(),
     onRetry: vi.fn(),
     onCreate: vi.fn(() => Promise.resolve()),
+    onAct: vi.fn(() => Promise.resolve()),
     onOpenCard: vi.fn(),
     onClear: vi.fn(),
     onClose: vi.fn(),
   };
   const task = normalizeTask({ id: 't9', number: 9, title: 'Dark mode' }, 't9');
-  render(<BoardChat messages={messages} state={null} tasks={[task]} draft="What is open?" {...on} />);
+  render(<BoardChat messages={messages} state={null} tasks={[task]} folders={[]} draft="What is open?" {...on} />);
   return on;
 }
 
@@ -47,6 +48,27 @@ describe('board chat window', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: 'Create a card' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: /Open #9/ }));
     expect(on.onOpenCard).toHaveBeenCalledWith('t9');
+  });
+
+  it('links to what was done, explains what was not, and confirms a delete', async () => {
+    const on = show([
+      {
+        id: 'm1', at, role: 'claude', text: 'On it.',
+        actions: [
+          { id: 'a1', at, state: 'done', text: 'Created #9 Dark mode in Backlog', card: 't9', created: true, after: { title: 'Dark mode' } },
+          { id: 'a2', at, state: 'failed', text: 'Move #7 to Plan', reason: 'There is no card #7.' },
+          { id: 'a3', at, state: 'confirm', text: 'Delete #9 Dark mode', card: 't9' },
+        ],
+      },
+    ]);
+    expect(screen.getByText('There is no card #7.')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open' })[0]);
+    expect(on.onOpenCard).toHaveBeenCalledWith('t9');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(on.onAct).toHaveBeenCalledWith('m1', 'a1', 'undo');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete it' }));
+    expect(on.onAct).toHaveBeenCalledWith('m1', 'a3', 'confirm');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Keep it' }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it('asks before it deletes the conversation', () => {

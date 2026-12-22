@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { ChatComposer, ChatStatus, chatButtonTone, SpeechBubble } from './ChatParts.tsx';
+import { ChatActions, ChatComposer, ChatStatus, chatButtonTone, SpeechBubble } from './ChatParts.tsx';
 import { FloatingWindow } from './FloatingWindow.tsx';
 import { Markdown } from './Markdown.tsx';
 import { useChatScroll } from '../lib/useChatScroll.ts';
 import { clockTime, cx } from '../lib/ui.ts';
-import { TYPE_LABELS, type BoardMessage, type CardIdea, type ChatState, type Task } from '../lib/types.ts';
+import type { ActionClick } from '../lib/api.ts';
+import { TYPE_LABELS, type BoardMessage, type CardIdea, type ChatState, type Folder, type Task } from '../lib/types.ts';
 
 /** Opens the chat about the whole board, from its bottom right corner. */
 export function BoardChatButton({ unread, busy, onClick }: { unread: boolean; busy: boolean; onClick: () => void }) {
@@ -35,12 +36,14 @@ export function BoardChat({
   messages,
   state,
   tasks,
+  folders,
   draft,
   onDraft,
   onSend,
   onStop,
   onRetry,
   onCreate,
+  onAct,
   onOpenCard,
   onClear,
   onClose,
@@ -49,12 +52,15 @@ export function BoardChat({
   messages: BoardMessage[];
   state: ChatState | null;
   tasks: Task[];
+  folders: Folder[];
   draft: string;
   onDraft: (text: string) => void;
   onSend: (text: string) => void;
   onStop: () => void;
   onRetry: () => void;
   onCreate: (messageId: string, index: number) => Promise<unknown>;
+  /** A button under something an answer did. */
+  onAct: (messageId: string, action: string, what: ActionClick) => Promise<unknown>;
   onOpenCard: (id: string) => void;
   onClear: () => void;
   onClose: () => void;
@@ -124,8 +130,8 @@ export function BoardChat({
           {!messages.length && (
             <p className="text-[13px] leading-relaxed text-zinc-500">
               Ask anything about this board or the project, like “What is still open?” or “Which cards touch the login?”. Claude
-              knows every card and can read the code. When something should be built, it suggests a card you can create with one
-              click.
+              knows every card and can read the code. Or tell it what to do: “Create a card for dark mode, put it into the folder
+              Design and start it.”
             </p>
           )}
           {messages.map((message) => (
@@ -140,6 +146,15 @@ export function BoardChat({
                   {message.role === 'user' ? 'You' : 'Claude'} · {clockTime(message.at)}
                 </p>
                 {message.role === 'user' ? <div className="whitespace-pre-wrap">{message.text}</div> : <Markdown>{message.text}</Markdown>}
+                {message.actions && (
+                  <ChatActions
+                    actions={message.actions}
+                    tasks={tasks}
+                    folders={folders}
+                    onAct={(action, what) => onAct(message.id, action, what)}
+                    onOpenCard={onOpenCard}
+                  />
+                )}
                 {message.cards?.map((idea, index) => (
                   <Idea
                     key={index}

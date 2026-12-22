@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeActions, type ChatAction } from './chat-action.ts';
 import { withLock } from './lock.ts';
 import { readJson, refuse, writeJsonAtomic, type Store } from './store.ts';
 import { isTaskType, makeId, normalizeChatSession, now, type ChatSession, type Task, type TaskType } from './task.ts';
@@ -7,7 +8,8 @@ import { isTaskType, makeId, normalizeChatSession, now, type ChatSession, type T
 /**
  * The chat about the whole board: one ongoing conversation that belongs to no
  * card. It lives in `.ticketrail/.runtime/`, which is never committed, so it
- * stays on this machine. What it can lead to is a card, and only on a click.
+ * stays on this machine. Suggested cards are made on a click; what the user
+ * tells it to do is carried out by chat-actions.ts.
  */
 
 /** A card Claude suggests in the board chat. */
@@ -25,6 +27,8 @@ export interface BoardMessage {
   role: 'user' | 'claude';
   text: string;
   cards?: CardIdea[];
+  /** What this answer did to the board, on the user's word. */
+  actions?: ChatAction[];
 }
 
 interface BoardChatFile {
@@ -50,12 +54,14 @@ export class BoardChat {
       .filter((m: any) => typeof m?.id === 'string' && typeof m.text === 'string')
       .map((m: any) => {
         const cards = cardIdeas(m.cards);
+        const actions = normalizeActions(m.actions);
         return {
           id: m.id,
           at: typeof m.at === 'string' ? m.at : now(),
           role: m.role === 'claude' ? ('claude' as const) : ('user' as const),
           text: m.text,
           ...(cards.length ? { cards } : {}),
+          ...(actions.length ? { actions } : {}),
         };
       });
     return { messages, session: normalizeChatSession(raw?.session) };
@@ -65,8 +71,13 @@ export class BoardChat {
     return this.add({ role: 'user', text });
   }
 
-  reply(text: string, cards: CardIdea[], session: ChatSession): BoardMessage {
-    return this.add({ role: 'claude', text, ...(cards.length ? { cards } : {}) }, session);
+  reply(text: string, cards: CardIdea[], session: ChatSession, actions: ChatAction[] = []): BoardMessage {
+    return this.add({ role: 'claude', text, ...(cards.length ? { cards } : {}), ...(actions.length ? { actions } : {}) }, session);
+  }
+
+  /** Change stored messages in place. */
+  edit(change: (messages: BoardMessage[]) => void): void {
+    this.update((chat) => change(chat.messages));
   }
 
   /** Make the card the user clicked on. A second click gives back the same card. */

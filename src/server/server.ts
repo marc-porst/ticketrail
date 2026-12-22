@@ -29,6 +29,7 @@ import { streamToFile } from './upload.ts';
 import { resolveWebRoot, serveStatic } from './static.ts';
 import { FolderRunner, type FolderRunnerOptions } from './folder-runner.ts';
 import { BoardChat } from '../core/board-chat.ts';
+import { settleAction } from '../core/chat-actions.ts';
 import { BOARD_CHAT, ChatRunner, type ChatRunnerOptions } from './chat-runner.ts';
 
 export interface ServerHandle {
@@ -93,6 +94,11 @@ function sameOrigin(origin: string | undefined, host: string | undefined): boole
 function isLoopback(req: IncomingMessage): boolean {
   const address = req.socket.remoteAddress ?? '';
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+}
+
+const ACTION_CLICK = '"message", "action" and "do" (confirm, keep or undo) are needed';
+function isActionClick(body: any): body is { message: string; action: string; do: 'confirm' | 'keep' | 'undo' } {
+  return typeof body.message === 'string' && typeof body.action === 'string' && ['confirm', 'keep', 'undo'].includes(body.do);
 }
 
 function refuseRemoteChat(res: ServerResponse): void {
@@ -625,6 +631,31 @@ export async function startServer(
       const task = new BoardChat(s).createCard(message, index);
       tellBoardChat(s);
       sendJson(res, 201, task);
+    }),
+  );
+  /** The buttons under what an answer did or wants to do: undo it, or confirm or drop a delete. */
+  router.post(
+    '/api/projects/:pid/chat/actions',
+    board(async (s, { req, res }) => {
+      if (!isLoopback(req)) return refuseRemoteChat(res);
+      const body = await readJsonBody(req);
+      if (!isActionClick(body)) return sendJson(res, 400, { error: ACTION_CLICK });
+      try {
+        settleAction(s, null, body.message, body.action, body.do);
+      } finally {
+        tellBoardChat(s);
+      }
+      sendJson(res, 200, { ok: true });
+    }),
+  );
+  router.post(
+    '/api/projects/:pid/tasks/:id/chat/actions',
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      if (!isActionClick(body)) return sendJson(res, 400, { error: ACTION_CLICK });
+      if (!s.get(params.id)) return sendJson(res, 404, { error: `No task with id "${params.id}"` });
+      settleAction(s, params.id, body.message, body.action, body.do);
+      sendJson(res, 200, { ok: true });
     }),
   );
   /** Start the conversation over. */
