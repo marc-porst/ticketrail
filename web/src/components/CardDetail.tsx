@@ -6,6 +6,7 @@ import { RelatedCards } from './RelatedCards.tsx';
 import { QuestionOptions } from './QuestionOptions.tsx';
 import { OWN_SESSION_HINT } from './FoldersModal.tsx';
 import { lazyView } from '../lib/lazyView.tsx';
+import { useChatScroll } from '../lib/useChatScroll.ts';
 import { useSideChat } from '../lib/useSideChat.ts';
 import { ACCENT, FOLDER_TONE, clockTime, cx, labelTone, relativeTime } from '../lib/ui.ts';
 import { hasPrintableContent, openPrintView } from '../lib/print.tsx';
@@ -1101,13 +1102,9 @@ function Conversation({
   draft: string;
   onDraft: (text: string) => void;
 }) {
-  const bottom = useRef<HTMLDivElement>(null);
+  const bottom = useChatScroll(`${task.messages.at(-1)?.id} ${chat?.state?.status}`);
   const waiting = pendingQuestion(task);
   const byId = new Map(task.messages.map((m) => [m.id, m]));
-
-  useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [task.messages.length, chat?.state?.status]);
 
   const direct = Boolean(chat?.direct) && !waiting && !task.waiting && task.column !== 'in-progress';
 
