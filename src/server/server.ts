@@ -20,7 +20,7 @@ import { workerPresence } from '../core/presence.ts';
 import { createAgent, deleteAgent, listAgents, readAgent, writeAgent } from '../core/agents.ts';
 import { createSkill, deleteSkill, deleteSkills, listSkills, readSkill, writeSkill } from '../core/skills.ts';
 import { forgetScans, importSkills, scanRepo } from '../core/skill-import.ts';
-import { COLUMNS, COLUMN_HINTS, COLUMN_LABELS, isColumn, isTaskType, TASK_TYPES } from '../core/task.ts';
+import { COLUMNS, COLUMN_HINTS, COLUMN_LABELS, isColumn, isTaskType, stopMessage, TASK_TYPES } from '../core/task.ts';
 import { displayName, mimeForExtension } from '../core/files.ts';
 import { Router, readJsonBody, sendJson, type Ctx, type Handler } from './http.ts';
 import { SseHub } from './sse.ts';
@@ -570,9 +570,10 @@ export async function startServer(
       });
       sendJson(res, 201, task);
       // An answer to a question goes to the Claude that asked it. Anything else gets a direct
-      // reply, which runs Claude here, so only for a browser on this machine.
+      // reply, which runs Claude here, so only for a browser on this machine. A typed answer
+      // may still ask to stop the work; the chat looks at it only then.
       const answered = task.messages.some((m) => m.answeredBy === message.id);
-      if (role === 'user' && !answered && isLoopback(req)) chatFor(s).ask(task.id);
+      if (role === 'user' && (!answered || stopMessage(task)) && isLoopback(req)) chatFor(s).ask(task.id);
     }),
   );
 

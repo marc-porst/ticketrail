@@ -5,9 +5,9 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../src/core/store.ts';
-import { openOffer, type Column } from '../src/core/task.ts';
+import { openOffer, pendingQuestion, stopMessage, type Column } from '../src/core/task.ts';
 import { BoardChat } from '../src/core/board-chat.ts';
-import type { ChatAction } from '../src/core/chat-action.ts';
+import { canUndo, type ChatAction } from '../src/core/chat-action.ts';
 import { isQuote, settleAction } from '../src/core/chat-actions.ts';
 import { BOARD_CHAT, ChatRunner } from '../src/server/chat-runner.ts';
 import { startServer } from '../src/server/server.ts';
@@ -115,7 +115,7 @@ describe('commands in the board chat', () => {
     const count = store.list().length;
     const failed = await tell('do all of it', [
       { do: 'move_card', card: question.number, lane: 'implement' },
-      { do: 'move_card', card: busy.number, lane: 'backlog' },
+      { do: 'move_card', card: busy.number, lane: 'implement' },
       { do: 'delete_card', card: busy.number },
       { do: 'move_card', card: asked.number, lane: 'done' },
       { do: 'move_card', card: 999, lane: 'plan' },
@@ -335,6 +335,80 @@ describe('undo', () => {
     store.move(c.id, 'done');
     expect(() => click('undo')).toThrow(/has changed since/);
     expect(store.get(c.id)!.column).toBe('done');
+  });
+});
+
+describe('stopping a card', () => {
+  const working = (title = 'Busy', extra = {}) => {
+    const card = add(title, 'implement', extra);
+    return store.claimNext({ match: (t) => t.id === card.id })!;
+  };
+
+  it('from the board chat: back to Backlog like a drag, said honestly, with no undo', async () => {
+    const card = working();
+    const [done] = await tell('Stop this card and put it back', [{ do: 'move_card', card: card.number, lane: 'backlog' }]);
+    expect(done).toMatchObject({ state: 'done', text: expect.stringMatching(/to Backlog\. Claude was told to stop.*can take a moment/) });
+    expect(store.get(card.id)).toMatchObject({ column: 'backlog', cancelRequested: true, returnColumn: null });
+    expect(canUndo(done)).toBe(false);
+  });
+
+  it('also while it waits for an answer, and takes the question off', async () => {
+    const card = working();
+    store.ask(card.id, 'Red or blue?');
+    const [done] = await tell('Cancel it', [{ do: 'move_card', card: card.number, lane: 'backlog' }]);
+    expect(done.text).toContain('told to stop');
+    expect(canUndo(done)).toBe(false);
+    const after = store.get(card.id)!;
+    expect(after).toMatchObject({ column: 'backlog', cancelRequested: true, waiting: null });
+    expect(pendingQuestion(after)).toBeNull();
+  });
+
+  it('a card that failed has nobody to tell, and goes to Backlog all the same', async () => {
+    const card = working();
+    store.fail(card.id, 'broken');
+    const [done] = await tell('Back to the backlog', [{ do: 'move_card', card: card.number, lane: 'backlog' }]);
+    expect(done).toMatchObject({ state: 'done', text: `Moved #${card.number} Busy to Backlog` });
+    expect(canUndo(done)).toBe(false);
+  });
+
+  it('goes nowhere else while a worker has it', async () => {
+    const card = working();
+    for (const lane of ['plan', 'implement', 'planned', 'done']) {
+      const [failed] = await tell(`To ${lane} now`, [{ do: 'move_card', card: card.number, lane }]);
+      expect(failed).toMatchObject({ state: 'failed', reason: expect.stringMatching(/only go to Backlog/) });
+    }
+    expect(store.get(card.id)).toMatchObject({ column: 'in-progress', cancelRequested: false });
+  });
+
+  it('from its own chat, while it is being worked', async () => {
+    const card = working();
+    const [done] = await tell('Stopp, zurück auf Backlog bitte', [{ do: 'move_card', lane: 'backlog' }], card.id, { next: 'implement' });
+    expect(done.text).toContain('told to stop');
+    expect(store.get(card.id)).toMatchObject({ column: 'backlog', cancelRequested: true });
+  });
+
+  it('from its own chat, typed as the answer to a question', async () => {
+    const card = working();
+    store.ask(card.id, 'Red or blue?');
+    const [done] = await tell('Hör auf damit', [{ do: 'move_card', lane: 'backlog' }], card.id);
+    expect(done.state).toBe('done');
+    expect(store.get(card.id)!.column).toBe('backlog');
+  });
+
+  it('leaves every other message on a running card to the worker', async () => {
+    const card = working();
+    await tell('Please use blue', [{ do: 'move_card', lane: 'backlog' }], card.id);
+    expect(store.get(card.id)!.column).toBe('in-progress');
+    expect(store.get(card.id)!.messages).toHaveLength(1);
+  });
+
+  it('knows a message that may ask to stop, in several languages, and no clicked option', () => {
+    const card = working();
+    const says = (text: string, choices?: string[]) =>
+      stopMessage({ ...store.get(card.id)!, messages: [{ id: 'm', at: '', role: 'user', text, ...(choices ? { choices } : {}) }] });
+    for (const t of ['stop', 'Bitte aufhören', 'Hör sofort auf!', 'brich das ab', 'Arrête', 'back to backlog']) expect(says(t)).not.toBeNull();
+    for (const t of ['use blue', 'Nimm Postgres', 'looks good']) expect(says(t)).toBeNull();
+    expect(says('Stop', ['Stop'])).toBeNull();
   });
 });
 

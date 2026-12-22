@@ -338,11 +338,12 @@ export async function askCommand(store: Store, args: Args, positional: string[])
     return printJson({ status: 'asked', questionId: message.id, task: store.get(id) });
   }
 
-  const probe = (): { task: Task; answer: Message } | null => {
+  const probe = (): { task: Task; answer: Message } | 'cancelled' | null => {
     const task = store.get(id);
-    if (!task) return null;
+    if (!task) return 'cancelled';
     const asked = task.messages.find((m) => m.id === message.id);
-    if (!asked?.answeredBy) return null;
+    // the user took the card away instead of answering
+    if (!asked?.answeredBy) return task.column === 'user-input' && !asked?.withdrawn ? null : 'cancelled';
     const answer = task.messages.find((m) => m.id === asked.answeredBy);
     return answer ? { task, answer } : null;
   };
@@ -356,6 +357,13 @@ export async function askCommand(store: Store, args: Args, positional: string[])
     stop();
   }
   touchWorker(store);
+  if (result === 'cancelled') {
+    return printJson({
+      status: 'cancelled',
+      questionId: message.id,
+      guidance: 'The user took the card away without answering. Stop working on it, leave it where it is, and go on with `next`.',
+    });
+  }
   if (!result) {
     return printJson({
       status: 'pending',

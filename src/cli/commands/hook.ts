@@ -3,7 +3,7 @@ import { Store } from '../../core/store.ts';
 import { findRoot } from '../../core/paths.ts';
 import { waitFor } from '../../core/watch.ts';
 import { startHeartbeat, touchWorker } from '../../core/presence.ts';
-import { COLUMN_LABELS, type Message, type Task, type TerminalWait } from '../../core/task.ts';
+import { COLUMN_LABELS, isHeld, type Message, type Task, type TerminalWait } from '../../core/task.ts';
 import { flagNumber, type Args } from '../args.ts';
 
 /**
@@ -110,6 +110,8 @@ async function awaitAnswers(store: Store, taskId: string, asked: Message[], time
     const task = store.get(taskId);
     if (!task) return { status: 'cancelled', task: null };
     const questions = ids.map((id) => task.messages.find((m) => m.id === id));
+    // pulled away, which may also have taken the question off: not the terminal's doing
+    if (!isHeld(task) && questions.some((q) => !q?.answeredBy)) return { status: 'cancelled', task };
     if (questions.some((q) => !q || q.withdrawn)) return { status: 'withdrawn', task };
     const answers = questions.map((q) => (q?.answeredBy ? task.messages.find((m) => m.id === q.answeredBy) : undefined));
     if (questions.every((q, i) => q && answers[i])) {
@@ -276,6 +278,13 @@ async function permissionOnBoard(store: Store, card: Task, input: HookInput, tim
     from(input),
   );
   const outcome = await awaitAnswers(store, card.id, messages, timeoutMs);
+  if (outcome.status === 'cancelled') {
+    return permit({
+      behavior: 'deny',
+      interrupt: false,
+      message: `The user took card #${card.number} away on the Ticketrail board. Stop working on it: run \`ticketrail check ${card.id}\` and do what it says.`,
+    });
+  }
   if (outcome.status !== 'answered') return null;
   const answer = outcome.answers[0].answer;
   const said = answer.text.trim();

@@ -29,6 +29,7 @@ import {
   RUN_ID,
   QUEUE_COLUMNS,
   isColumn,
+  isHeld,
   isReadOnlyType,
   makeId,
   normalizeLabels,
@@ -915,16 +916,30 @@ export class Store {
 
   /**
    * Change a card because the user told a chat to. Returns how the changed
-   * parts were, for `undoFromChat`.
+   * parts were, for `undoFromChat`. A card a worker has, or one waiting for an
+   * answer, can only go to Backlog: that stops the work, like dragging it away.
+   * There is no `before` then, since nobody would be on the card if it went
+   * back; `stopped` says that a worker had it and has been told.
    */
-  changeFromChat(id: string, changes: CardChange): NonNullable<ChatAction['before']> {
+  changeFromChat(id: string, changes: CardChange): { before: ChatAction['before'] | null; stopped: boolean } {
+    let halted = false;
+    let stopped = false;
     const before: NonNullable<ChatAction['before']> = {};
     this.update(id, (t) => {
       if (changes.column !== undefined) {
-        const problem = t.column === 'in-progress' || needsUser(t) ? this.offerProblem(t, 'plan') : null;
-        if (problem) throw refuse(409, `${problem}.`);
+        halted = t.column === 'in-progress' || needsUser(t);
+        stopped = isHeld(t);
+        if (halted && changes.column !== 'backlog') {
+          throw refuse(409, `${this.offerProblem(t, 'plan')}. It can only go to Backlog, which stops the work.`);
+        }
         Object.assign(before, { column: t.column, order: t.order, finishedAt: t.finishedAt });
         this.relocate(t, changes.column, null, `Moved to ${COLUMN_LABELS[changes.column]} from the chat.`);
+        if (stopped) t.cancelRequested = true;
+        if (halted) {
+          // nobody is there to hear an answer any more
+          t.waiting = null;
+          for (const m of t.messages) if (m.needsAnswer && !m.answeredBy && !m.withdrawn) m.withdrawn = 'The card was moved to Backlog.';
+        }
       }
       if (changes.folder !== undefined) {
         before.folder = t.folder;
@@ -938,7 +953,7 @@ export class Store {
         t.activity.push({ at: now(), kind: 'info', text: `Changed the ${key} from the chat.` });
       }
     });
-    return before;
+    return { before: halted ? null : before, stopped };
   }
 
   /** Put back what `changeFromChat` changed, unless the card has moved on since. */

@@ -157,6 +157,7 @@ Both chats can change the board for you. Just say it, in any language:
   put it into a folder called Backend."
 - "Move #21 to Plan."
 - "Make a folder Design and put #4 and #7 into it."
+- "Stop #37 and put it back in Backlog."
 - "Rename the folder Design to Look and feel."
 
 | | Board chat | A card's chat |
@@ -182,7 +183,11 @@ back. If something didn't work, it says why.
 > - **Undo** works until a worker picks up the card or the card is changed. A renamed folder gets its
 >   old name back, unless it was renamed again or another folder has taken that name.
 > - Cards can go to Backlog, Plan, Implement, Planned and Done. A card Claude is working on, or one
->   waiting for your answer, stays where it is.
+>   waiting for your answer, can only go to Backlog.
+> - **Stopping a card:** say it in either chat, e.g. "stop, back to Backlog". It works like dragging the card out
+>   of In Progress: Claude is told to stop, which can take a moment. A folder's own session is ended right away.
+>   What Claude has already changed in your project stays, and there is no Undo: move the card to Implement
+>   to start again.
 > - A card sent to **Implement** or **Plan** this way is picked up like any other, so work can start
 >   right away.
 
@@ -807,7 +812,9 @@ a message marked `chat`. One Claude session per card (`chatSession`) is resumed 
 it remembers the conversation and is told only what is new. A reply can carry an `offer`, which the
 board shows as buttons. A typed go-ahead moves the card only if Claude's previous message made that
 offer. A board runs at most two answers at once and gives one up after three minutes. A card In
-Progress or waiting on a question gets no direct answer: its message goes to the worker. Neither
+Progress or waiting on a question gets no direct answer: its message goes to the worker. The one
+exception is a message that sounds like stopping the work (a list of words in common languages,
+`stopMessage` in `src/core/task.ts`): the chat reads it too, and can move the card to Backlog. Neither
 does a message from another machine, since answering runs Claude Code on the one serving the board.
 `chatReplies: false` in `config.json` (or the Settings switch) turns it all off. When a card is
 claimed with chat messages newer than its plan or result, `next` tells the worker they take

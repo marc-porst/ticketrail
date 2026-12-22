@@ -510,6 +510,34 @@ export function unansweredMessages(task: Task, after?: string | null): Message[]
   return task.messages.slice(from + 1).filter((m) => m.role === 'user' && !answers.has(m.id));
 }
 
+/** A worker has this card: it is on it now, or waits on it for an answer. */
+export function isHeld(task: Pick<Task, 'column' | 'returnColumn'>): boolean {
+  return task.column === 'in-progress' || (task.column === 'user-input' && task.returnColumn === 'in-progress');
+}
+
+/**
+ * Might this be asking to stop the work? Deliberately generous, in the common
+ * languages: it only decides whether Claude reads the message right away; what
+ * the user really wants, Claude decides from the whole message.
+ */
+const STOP_WORDS =
+  /\b(stop\w*|halt\w*|abort\w*|cancel\w*|quit|pause\w*|backlog|put (it|this) back|leave it|enough|stopp\w*|auf(zu)?h[oö]r\w*|h[oö]re?\b.*\bauf|anhalten|abbrech\w*|abbruch|brich\b.*\bab|beend\w*|lass (es|das)|zur[uü]ck|arr[eê]t\w*|annul\w*|det[eé]n\w*|par[ae]r?|cancela\w*|ferma\w*|interromp\w*|annulla\w*|stoppen|przesta[nń]\w*|zatrzym\w*)/i;
+
+/**
+ * The user's latest message on a card a chat would normally leave to the
+ * worker, if it may be asking to stop: typed, not a clicked option, and not
+ * answered by the chat yet. `upTo` looks at the thread as it was then.
+ */
+export function stopMessage(task: Task, after?: string | null, upTo?: string | null): Message | null {
+  const end = upTo ? task.messages.findIndex((m) => m.id === upTo) + 1 : task.messages.length;
+  const thread = task.messages.slice(0, end);
+  const from = after ? thread.findIndex((m) => m.id === after) : thread.findLastIndex((m) => m.chat);
+  const last = thread.slice(from + 1).findLast((m) => m.role === 'user');
+  if (!last || last.choices?.length || !STOP_WORDS.test(last.text)) return null;
+  const answer = task.messages.some((m) => m.answeredBy === last.id);
+  return isHeld(task) || answer ? last : null;
+}
+
 /** The card needs the user: an open question, or Claude waiting in its terminal. */
 export function needsUser(task: Task): boolean {
   return Boolean(task.waiting) || pendingQuestion(task) !== null;

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Store } from '../core/store.ts';
-import type { Task } from '../core/task.ts';
+import { isHeld, type Task } from '../core/task.ts';
 import { folderWorkerName, mayClaim, type Folder } from '../core/folder.ts';
 import { findTranscript } from '../core/model.ts';
 import { cliCommand } from '../core/board-init.ts';
@@ -121,6 +121,7 @@ export class FolderRunner {
   /** Look for folders with work and no session, and start what the cap allows. */
   tick(): void {
     if (this.closed) return;
+    this.stopPulled();
     let folders: Folder[];
     let tasks: Task[];
     try {
@@ -138,6 +139,26 @@ export class FolderRunner {
       const who = { worker: folderWorkerName(folder), folder: folder.id, match: () => true };
       if (!tasks.some((t) => mayClaim(t, folders, who))) continue;
       this.launch(folder);
+    }
+  }
+
+  /**
+   * End the session of a card the user took back to Backlog, by hand or from a
+   * chat, rather than let it work on until it looks. The card is out of the
+   * run by then, so it stays in Backlog; the folder's next card starts it again.
+   */
+  private stopPulled(): void {
+    for (const [id, run] of this.runs) {
+      if (run.stopped) continue;
+      try {
+        const mine = this.store.list().filter((t) => t.claimedBy === run.worker && (t.startedAt ?? '') >= run.startedAt);
+        // it noticed by itself and is on another card already
+        if (mine.some(isHeld)) continue;
+        const latest = mine.sort((a, b) => a.startedAt!.localeCompare(b.startedAt!)).at(-1);
+        if (latest?.column === 'backlog') this.stop(id);
+      } catch {
+        /* a board mid-write: the next look finds it */
+      }
     }
   }
 
