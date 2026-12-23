@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
-import { ACCENT, cx, labelTone, mergeRefs, relativeTime } from '../lib/ui.ts';
-import { pendingQuestion, TYPE_LABELS, type Message, type Task } from '../lib/types.ts';
+import { clockTime, cx, duration, labelTone, mergeRefs, relativeTime } from '../lib/ui.ts';
+import { folderWorkerName, pendingQuestion, TYPE_LABELS, type Folder, type Message, type Task } from '../lib/types.ts';
 import { QuestionOptions } from './QuestionOptions.tsx';
 
 export function CardFace({
@@ -9,8 +10,11 @@ export function CardFace({
   referencedBy = 0,
   compact = false,
   attached = false,
+  folder,
 }: {
   task: Task;
+  /** The folder the card is in, to say when that folder's own session works it. */
+  folder?: Folder;
   dragging?: boolean;
   /** Answer buttons follow right under the face, inside the same frame. */
   attached?: boolean;
@@ -19,33 +23,26 @@ export function CardFace({
   /** One row per card: title, number and the cues that need you. */
   compact?: boolean;
 }) {
-  const accent = ACCENT[task.column];
   const question = pendingQuestion(task);
   const terminal = task.waiting;
   /** What the card is waiting on you for, as one line. */
   const ask = terminal ? `In the terminal: ${terminal.text}` : question?.text ?? null;
   const waiting = Boolean(question || terminal);
-  const live = task.column === 'in-progress';
-  const lastActivity = task.activity[task.activity.length - 1];
+  /** Claude is on it. A card that needs you says that instead, even in this lane. */
+  const running = task.column === 'in-progress' && !waiting;
 
   if (compact) {
     return (
       <div
         className={cx(
           'pk-card relative overflow-hidden rounded-lg border px-2.5 py-1.5 text-left',
-          waiting ? 'border-amber-400/40' : live ? 'border-emerald-400/25' : 'border-white/[0.06]',
+          waiting ? 'border-amber-400/40' : running ? 'border-emerald-400/30' : 'border-white/[0.06]',
           dragging ? 'pk-card-dragging rotate-[1.5deg] scale-[1.02]' : 'hover:border-white/[0.12]',
         )}
         title={waiting ? `${task.title}\n\nWaiting on you: ${ask}` : task.title}
       >
-        {(live || waiting) && (
-          <span
-            aria-hidden="true"
-            className={cx('absolute inset-y-1.5 left-0 w-[2px] rounded-r-full', waiting ? 'bg-amber-400' : 'bg-emerald-400')}
-          />
-        )}
+        {(running || waiting) && <Rail waiting={waiting} />}
         <div className="flex items-center gap-2">
-          {live && <span className={cx('pk-ping size-1.5 shrink-0 rounded-full', accent.dot)} />}
           {waiting && <span className="size-1.5 shrink-0 rounded-full bg-amber-400 pk-live" aria-label="Waiting on you" />}
           <p className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-zinc-100">{task.title}</p>
           {task.labels.slice(0, 3).map((label) => (
@@ -54,6 +51,13 @@ export function CardFace({
           <span className="shrink-0 font-mono text-[10px] text-zinc-600">#{task.number}</span>
         </div>
         {waiting && <p className="mt-1 truncate text-[11px] text-amber-100/80">{ask}</p>}
+        {running && (
+          <div className="mt-1 flex items-center gap-1.5 text-[11px]" title={currentStep(task)}>
+            <span className="pk-ping size-1.5 shrink-0 rounded-full bg-emerald-400" />
+            <span className="min-w-0 flex-1 truncate text-emerald-100/75">{currentStep(task)}</span>
+            <Elapsed since={task.startedAt} />
+          </div>
+        )}
       </div>
     );
   }
@@ -63,36 +67,38 @@ export function CardFace({
       className={cx(
         'pk-card relative overflow-hidden border px-3 pt-2.5 pb-2 text-left',
         attached ? 'pk-card-attached rounded-t-[10px] border-b-0' : 'rounded-[10px]',
-        waiting ? 'border-amber-400/40' : live ? 'border-emerald-400/25' : 'border-white/[0.06]',
+        waiting ? 'border-amber-400/40' : running ? 'border-emerald-400/30' : 'border-white/[0.06]',
         dragging ? 'pk-card-dragging rotate-[1.5deg] scale-[1.02]' : 'hover:border-white/[0.12]',
       )}
     >
       {/* a status rail on the leading edge: live work and open questions read at a glance */}
-      {(live || waiting) && (
-        <span
-          aria-hidden="true"
-          className={cx('absolute inset-y-2 left-0 w-[2px] rounded-r-full', waiting ? 'bg-amber-400' : 'bg-emerald-400')}
-        />
-      )}
+      {(running || waiting) && <Rail waiting={waiting} />}
       <div className="flex items-start gap-2">
-        {live && <span className={cx('pk-ping mt-[7px] size-1.5 shrink-0 rounded-full', accent.dot)} />}
         <p className="line-clamp-3 flex-1 text-[13.5px] leading-[1.4] font-medium tracking-[-0.005em] text-zinc-100" title={task.title}>
           {task.title}
         </p>
-        {!live && task.worker && (
+        {!running && task.worker && (
           <span className="mt-0.5 shrink-0 rounded-[4px] bg-sky-400/10 px-1.5 py-px font-mono text-[10px] text-sky-300/80" title={`Only worker ${task.worker} takes this card`}>
             → {task.worker}
           </span>
         )}
-        {live && task.claimedBy && (
-          <span className="mt-0.5 shrink-0 rounded-[4px] bg-emerald-400/10 px-1.5 py-px font-mono text-[10px] text-emerald-300" title={`Worked by ${task.claimedBy}`}>
-            {task.claimedBy}
-          </span>
-        )}
       </div>
 
-      {live && lastActivity && (
-        <p className="mt-1.5 truncate text-[11px] text-emerald-300/75">{lastActivity.text}</p>
+      {running && (
+        <div className="mt-2 rounded-md bg-emerald-400/[0.07] px-2 py-1.5">
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className="pk-ping size-1.5 shrink-0 rounded-full bg-emerald-400" />
+            <span className="min-w-0 flex-1 truncate font-medium text-emerald-200">
+              {task.mode === 'plan' ? 'Planning' : 'Working'}
+              {task.agent && ` · ${task.agent}`}
+            </span>
+            <Elapsed since={task.startedAt} />
+          </div>
+          {/* always two lines tall, so the lane does not jump with every step */}
+          <p className="mt-1 line-clamp-2 h-[34px] text-[12px] leading-[17px] break-words text-zinc-300" title={currentStep(task)}>
+            {currentStep(task)}
+          </p>
+        </div>
       )}
 
       {terminal ? (
@@ -132,36 +138,88 @@ export function CardFace({
             {TYPE_LABELS[task.type]}
           </span>
         )}
-        {task.agent && (
-          <span className="inline-flex min-w-0 items-center gap-1 text-violet-300/80" title={`Agent: ${task.agent}`}>
-            <Glyph d="M8 2a3 3 0 110 6 3 3 0 010-6zM3 14a5 5 0 0110 0" />
-            <span className="max-w-[90px] truncate">{task.agent}</span>
-          </span>
+        {running ? (
+          <WorkedBy task={task} folder={folder} />
+        ) : (
+          <>
+            {task.agent && (
+              <span className="inline-flex min-w-0 items-center gap-1 text-violet-300/80" title={`Agent: ${task.agent}`}>
+                <Glyph d="M8 2a3 3 0 110 6 3 3 0 010-6zM3 14a5 5 0 0110 0" />
+                <span className="max-w-[90px] truncate">{task.agent}</span>
+              </span>
+            )}
+            {task.plan && (
+              <span className="inline-flex items-center gap-1 text-indigo-300/70" title="Has a plan">
+                <Glyph d="M4 3h8l2 2v8H4z" /> plan
+              </span>
+            )}
+            <RelatedBadge links={(task.related ?? []).length} referencedBy={referencedBy} />
+            {task.attachments.length > 0 && (
+              <span className="inline-flex items-center gap-1" title="Attachments">
+                <Glyph d="M10 5L5.5 9.5a2 2 0 002.8 2.8l4.2-4.2a3.5 3.5 0 00-5-5L3 7.6" /> {task.attachments.length}
+              </span>
+            )}
+            {task.messages.length > 0 && (
+              <span className="inline-flex items-center gap-1" title="Conversation">
+                <Glyph d="M2 3h12v8H6l-4 3z" /> {task.messages.length}
+              </span>
+            )}
+            {task.activity.length > 0 && (
+              <span className="inline-flex items-center gap-1" title="Activity">
+                <Glyph d="M2 8h3l2-4 2 8 2-4h3" /> {task.activity.length}
+              </span>
+            )}
+            <span className="pk-num ml-auto shrink-0 text-zinc-600">{relativeTime(task.updatedAt)}</span>
+          </>
         )}
-        {task.plan && (
-          <span className="inline-flex items-center gap-1 text-indigo-300/70" title="Has a plan">
-            <Glyph d="M4 3h8l2 2v8H4z" /> plan
-          </span>
-        )}
-        <RelatedBadge links={(task.related ?? []).length} referencedBy={referencedBy} />
-        {task.attachments.length > 0 && (
-          <span className="inline-flex items-center gap-1" title="Attachments">
-            <Glyph d="M10 5L5.5 9.5a2 2 0 002.8 2.8l4.2-4.2a3.5 3.5 0 00-5-5L3 7.6" /> {task.attachments.length}
-          </span>
-        )}
-        {task.messages.length > 0 && (
-          <span className="inline-flex items-center gap-1" title="Conversation">
-            <Glyph d="M2 3h12v8H6l-4 3z" /> {task.messages.length}
-          </span>
-        )}
-        {task.activity.length > 0 && (
-          <span className="inline-flex items-center gap-1" title="Activity">
-            <Glyph d="M2 8h3l2-4 2 8 2-4h3" /> {task.activity.length}
-          </span>
-        )}
-        <span className="pk-num ml-auto shrink-0 text-zinc-600">{relativeTime(task.updatedAt)}</span>
       </div>
     </div>
+  );
+}
+
+/** The status line on the leading edge: green with a passing light while Claude works, amber when it needs you. */
+function Rail({ waiting }: { waiting: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cx('absolute inset-y-1.5 left-0 w-[2px] overflow-hidden rounded-r-full', waiting ? 'bg-amber-400' : 'pk-rail-live bg-emerald-400/60')}
+    />
+  );
+}
+
+/** The latest thing Claude logged in this run. What the board or the user noted on the card is not a step. */
+function currentStep(task: Task): string {
+  const step = task.activity.findLast((a) => a.step && (!task.startedAt || a.at >= task.startedAt));
+  return step?.text ?? 'Just started. The first step shows up here.';
+}
+
+/** How long the run has been going, on its own clock: no event arrives while time passes. */
+function Elapsed({ since }: { since: string | null }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick((n) => n + 1), 20_000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!since) return null;
+  return (
+    <span className="pk-num shrink-0 text-emerald-300/70" title={`Started at ${clockTime(since)}`}>
+      {duration(Date.now() - new Date(since).getTime())}
+    </span>
+  );
+}
+
+/** Which session is on the card: the folder's own, or a named worker. */
+function WorkedBy({ task, folder }: { task: Task; folder?: Folder }) {
+  if (!task.claimedBy) return null;
+  const own = folder?.ownSession && folder.id === task.folder && folderWorkerName(folder) === task.claimedBy;
+  return (
+    <span
+      className="ml-auto inline-flex min-w-0 items-center gap-1"
+      title={own ? `Worked by the own session of folder ${folder.name}` : `Worked by ${task.claimedBy}`}
+    >
+      <Glyph d="M2 3h12v10H2zM4.5 6.5L6.5 8l-2 1.5M8 10h3" />
+      <span className="truncate">{own ? folder.name : task.claimedBy}</span>
+    </span>
   );
 }
 
@@ -185,7 +243,7 @@ function RelatedBadge({ links, referencedBy }: { links: number; referencedBy: nu
 
 function Glyph({ d }: { d: string }) {
   return (
-    <svg viewBox="0 0 16 16" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.3">
+    <svg viewBox="0 0 16 16" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.3">
       <path d={d} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
@@ -199,8 +257,10 @@ export function Card({
   linkTarget = false,
   referencedBy,
   compact = false,
+  folder,
 }: {
   task: Task;
+  folder?: Folder;
   onOpen: (task: Task) => void;
   /** Answer the question the card waits on with one of its options, without opening the card. */
   onAnswer?: (task: Task, question: Message, label: string) => void;
@@ -236,7 +296,7 @@ export function Card({
           onClick={() => onOpen(task)}
           className="block w-full cursor-grab touch-none rounded-[10px] active:cursor-grabbing"
         >
-          <CardFace task={task} referencedBy={referencedBy} compact={compact} attached={Boolean(quick)} />
+          <CardFace task={task} referencedBy={referencedBy} compact={compact} attached={Boolean(quick)} folder={folder} />
         </button>
         {quick && (
           <div className="-mt-px rounded-b-[10px] border border-t-0 border-amber-400/40 bg-[var(--color-surface-2)] px-3 pt-0.5 pb-2">

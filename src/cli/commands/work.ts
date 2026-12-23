@@ -323,7 +323,7 @@ export function logCommand(store: Store, args: Args, positional: string[]): void
   if (!id || !text) throw new Error('Usage: ticketrail log <id> "what you just did" [--kind info|file|test|error]');
   const kind = (flagString(args, 'kind') ?? 'info') as ActivityKind;
   touchWorker(store);
-  store.activity(id, text, kind);
+  store.activity(id, text, kind, true);
   const task = store.get(id);
   console.log(`logged to #${task?.number ?? id}`);
   // a milestone is the natural moment to hear what the user added meanwhile

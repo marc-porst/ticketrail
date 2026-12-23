@@ -19,7 +19,7 @@ function buildSnapshot() {
   store.attach(building.id, { name: 'header-bug.png', mime: 'image/png', data: Buffer.from('fake'), addedBy: 'user' });
   store.move(building.id, 'implement');
   store.claimNext();
-  store.activity(building.id, 'moved verifyToken into src/middleware/auth.js', 'file');
+  store.activity(building.id, 'moved verifyToken into src/middleware/auth.js', 'file', true);
 
   const blocked = store.create({ title: 'Switch the job queue to Redis' });
   store.move(blocked.id, 'implement');

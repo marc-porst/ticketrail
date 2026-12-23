@@ -277,7 +277,8 @@ function normalizeTask(raw, fallbackId) {
       at: typeof a?.at === "string" ? a.at : created,
       kind: ["info", "file", "test", "status", "error"].includes(a?.kind) ? a.kind : "info",
       text: String(a?.text ?? ""),
-      ...typeof a?.model === "string" && a.model ? { model: a.model } : {}
+      ...typeof a?.model === "string" && a.model ? { model: a.model } : {},
+      ...a?.step === true ? { step: true } : {}
     })) : [],
     messages: Array.isArray(raw?.messages) ? raw.messages.map((m, i) => {
       const options = normalizeOptions(m?.options);
@@ -2406,9 +2407,10 @@ var Store = class _Store {
     });
     return result;
   }
-  activity(id, text, kind = "info") {
+  /** Note something on a card. `step`: Claude says itself what it is doing. */
+  activity(id, text, kind = "info", step = false) {
     return this.update(id, (task) => {
-      task.activity.push({ at: now(), kind, text });
+      task.activity.push({ at: now(), kind, text, ...step ? { step: true } : {} });
     });
   }
   /**
@@ -7690,7 +7692,7 @@ function logCommand(store, args, positional) {
   if (!id || !text) throw new Error('Usage: ticketrail log <id> "what you just did" [--kind info|file|test|error]');
   const kind = flagString(args, "kind") ?? "info";
   touchWorker(store);
-  store.activity(id, text, kind);
+  store.activity(id, text, kind, true);
   const task = store.get(id);
   console.log(`logged to #${task?.number ?? id}`);
   if (task?.column === "in-progress") {

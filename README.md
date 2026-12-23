@@ -71,8 +71,8 @@ You only ever move cards into **Plan** or **Implement**, by dragging them or by
    amounts change by themselves"* is a perfect card.
 2. **Drag it to _Plan_** if you'd like to see the idea first. Drag it to **Implement** if you just
    want it done.
-3. **Lean back.** 🍿 The card jumps to *In Progress*, and a green line on it tells you what
-   Claude is doing at that moment.
+3. **Lean back.** 🍿 The card jumps to *In Progress*, and a green field on it tells you what
+   Claude is doing at that moment and for how long it has been at it.
 
 > 💡 **Tip:** a picture says more than a paragraph. Open the card's **Files** tab and paste a
 > screenshot (<kbd>⌘</kbd>+<kbd>V</kbd>) or drop a file there. Claude looks at it before starting.
@@ -259,6 +259,11 @@ A **No** typed in the terminal stops Claude, though,
 until you tell it there what to do next. The card then says it is waiting in the terminal.
 
 ### Watching the work ⚡
+
+A card Claude is working on has a green field under its title: Claude's latest step, and how long this run has
+been going. The bottom line names the session on it: the folder's name for a
+[folder with its own session](#a-folder-with-its-own-session-no-terminal-needed-), or the worker's name. The counters
+come back when Claude is done. With compact cards, step and time share one small line.
 
 While a card is *In Progress*, its **Activity** tab fills up step by step. You can see what
 Claude did, and when.

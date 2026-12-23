@@ -742,7 +742,7 @@ export default function App() {
 
         <DragOverlay dropAnimation={null}>
           {active ? (
-            <CardFace task={active} dragging compact={compact} />
+            <CardFace task={active} dragging compact={compact} folder={folders.find((f) => f.id === active.folder)} />
           ) : activeFolder && folders.find((f) => f.id === activeFolder) ? (
             <FolderDragFace folder={folders.find((f) => f.id === activeFolder)!} />
           ) : null}
