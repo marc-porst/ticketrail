@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../src/core/store.ts';
 import { openOffer, unansweredMessages } from '../src/core/task.ts';
 import { BoardChat } from '../src/core/board-chat.ts';
+import { createContext } from '../src/core/context.ts';
 import { BOARD_CHAT, ChatRunner, type ChatRunnerOptions } from '../src/server/chat-runner.ts';
 import { startServer } from '../src/server/server.ts';
 import { nextCommand } from '../src/cli/commands/work.ts';
@@ -257,6 +258,44 @@ describe('chat answers', () => {
   });
 });
 
+describe('a chat left alone for long', () => {
+  /** One answer in a conversation of this size, given this long ago. */
+  async function answered(tokens: number, minutes: number) {
+    const card = store.create({ title: 'x' });
+    store.message(card.id, 'first question', 'user');
+    const { runner, calls } = setup();
+    runner.ask(card.id);
+    await settle();
+    // a subagent's own turn says nothing about the conversation
+    calls[0].say({ type: 'assistant', message: { content: [], usage: { input_tokens: 5, cache_read_input_tokens: tokens - 10, output_tokens: 5 } } });
+    calls[0].say({ type: 'assistant', parent_tool_use_id: 'x', message: { content: [], usage: { input_tokens: 999_999 } } });
+    calls[0].answer('first answer');
+    await settle();
+    const session = store.get(card.id)!.chatSession!;
+    expect(session.tokens).toBe(tokens);
+    keepTranscript(session.id);
+    store.update(card.id, (t) => void (t.chatSession!.at = new Date(Date.now() - minutes * 60_000).toISOString()));
+    store.message(card.id, 'second question', 'user');
+    runner.ask(card.id);
+    await settle();
+    await runner.close();
+    return calls[1];
+  }
+
+  it('starts anew from the thread once its cache is gone and it is long', async () => {
+    const next = await answered(60_000, 61);
+    expect(next.args[1]).toBe('--session-id');
+    expect(next.prompt).toContain('first question');
+    expect(next.prompt).toContain('[You] first answer');
+    expect(next.prompt).toContain('You are Claude');
+  });
+
+  it('goes on when it is short, or the pause was', async () => {
+    expect((await answered(20_000, 600)).args[1]).toBe('--resume');
+    expect((await answered(60_000, 50)).args[1]).toBe('--resume');
+  });
+});
+
 describe('chat offers', () => {
   it('offers without blocking the card, and starts on a click', () => {
     const card = store.create({ title: 'x' });
@@ -387,6 +426,84 @@ describe('the board chat', () => {
     expect(calls[1].prompt).toContain('And after that?');
     expect(calls[1].prompt).not.toContain('CSV export');
     await runner.close();
+  });
+
+  describe('once it knows the board', () => {
+    const usage = (n: number) => ({ type: 'assistant', message: { content: [], usage: { input_tokens: n } } });
+
+    /** Ask, look at the prompt, and answer. */
+    async function turn(s: ReturnType<typeof setup>, tokens = 1000) {
+      new BoardChat(store).say('Well?');
+      s.runner.ask(BOARD_CHAT);
+      await settle();
+      const call = s.calls.at(-1)!;
+      call.say(usage(tokens));
+      suggest(call, 'Hm.');
+      await settle();
+      keepTranscript(new BoardChat(store).read().session!.id);
+      return call.prompt;
+    }
+    const filler = () => Array.from({ length: 8 }, (_, i) => store.create({ title: `Filler ${i}`, description: `quiet ${i} `.repeat(40) }));
+
+    it('names finished cards, and shows the open ones', async () => {
+      const done = store.create({ title: 'Old work', description: 'LONG-GONE' });
+      store.finish(done.id, 'OLD-RESULT');
+      store.create({ title: 'Open work', description: 'STILL-OPEN' });
+      const prompt = await turn(setup());
+      expect(prompt).toContain(`Old work (id ${done.id}`);
+      expect(prompt).not.toMatch(/LONG-GONE|OLD-RESULT/);
+      expect(prompt).toContain('STILL-OPEN');
+    });
+
+    it('is told only the cards that changed, are new or are gone', async () => {
+      const [edited, moved, deleted] = filler();
+      const s = setup();
+      const all = await turn(s);
+      expect(all).toContain('Filler 7');
+
+      store.patch(edited.id, { description: 'NEW-WORDS' });
+      store.move(moved.id, 'implement');
+      store.finish(moved.id, 'BUILT-IT');
+      store.deleteTask(deleted.id);
+      const added = store.create({ title: 'Brand new', description: 'x', column: 'plan' });
+      const some = await turn(s);
+      expect(some).toContain('This is all that is different');
+      expect(some).toContain('NEW-WORDS');
+      expect(some).toMatch(/## Done\nNew here or changed:\n- #\d+ Filler 1 [^]*BUILT-IT/);
+      expect(some).toMatch(new RegExp(`## Plan\\nNow holds, top first: #${added.number}\\n`));
+      expect(some).toContain(`Deleted or archived: #${deleted.number}`);
+      expect(some).not.toMatch(/Filler [3-7]/);
+      expect(some.length).toBeLessThan(all.length / 2);
+
+      // and it remembers that too
+      expect(await turn(s)).not.toMatch(/has changed|NEW-WORDS/);
+    });
+
+    it('hears a new order, and changed context files', async () => {
+      const cards = filler().slice(0, 3);
+      for (const c of cards) store.move(c.id, 'implement');
+      const s = setup();
+      await turn(s);
+      store.move(cards[0].id, 'implement', null, store.column('implement')[0].order);
+      const [a, b, c] = store.column('implement').map((t) => `#${t.number}`);
+      expect(a).toBe(`#${cards[0].number}`);
+      createContext(store, 'project', { name: 'style.md', raw: 'USE-TABS' });
+      const prompt = await turn(s);
+      expect(prompt).toContain('USE-TABS');
+      expect(prompt).toContain(`Now holds, top first: ${a}, ${b}, ${c}`);
+      expect(prompt).not.toContain('quiet 5');
+    });
+
+    it('is told all of it again when Claude Code compacted the conversation', async () => {
+      const [card] = filler();
+      const s = setup();
+      await turn(s, 200_000);
+      await turn(s, 40_000);
+      store.patch(card.id, { description: 'NEW-WORDS' });
+      const prompt = await turn(s, 50_000);
+      expect(prompt).toContain('It now reads');
+      expect(prompt).toContain('Filler 7');
+    });
   });
 
   it('creates a suggested card only on request, and only once', async () => {

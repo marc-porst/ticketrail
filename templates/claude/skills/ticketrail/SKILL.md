@@ -66,7 +66,9 @@ without it the user sees `no worker`, so always leave it running when you go idl
 
 ## Working a card
 
-`next` returns `{status, mode, type, task, guidance}`. `mode` is what the user asked for:
+`next` returns `{status, mode, type, task, guidance}`. `task` leaves out the card's activity, sessions
+and older results (`earlierResults` says when there are some); `show <id>` has them. `mode` is what the
+user asked for:
 
 - **`mode: "plan"`** — research the codebase and write a plan. Do **not** implement anything.
   Save it with `plan <id> --file <plan.md>`; the card lands in **Planned** for review.

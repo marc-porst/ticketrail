@@ -173,6 +173,11 @@ export interface ChatSession {
   upTo: string | null;
   /** Fingerprint of the card as it was told, to notice edits. */
   card: string;
+  /** When it last answered, and how many tokens its conversation held then. */
+  at?: string;
+  tokens?: number;
+  /** The board chat only: what it was told, piece by piece, so the next message names just the changes. */
+  told?: Record<string, string>;
 }
 
 /**
@@ -446,6 +451,11 @@ export function normalizeChatSession(raw: any): ChatSession | null {
     id: raw.id,
     upTo: typeof raw.upTo === 'string' ? raw.upTo : null,
     card: typeof raw.card === 'string' ? raw.card : '',
+    ...(typeof raw.at === 'string' ? { at: raw.at } : {}),
+    ...(Number.isFinite(raw.tokens) ? { tokens: Number(raw.tokens) } : {}),
+    ...(raw.told && typeof raw.told === 'object' && !Array.isArray(raw.told)
+      ? { told: Object.fromEntries(Object.entries(raw.told).filter((e): e is [string, string] => typeof e[1] === 'string')) }
+      : {}),
   };
 }
 

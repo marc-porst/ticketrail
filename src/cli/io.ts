@@ -26,6 +26,11 @@ export function textInput(args: Args, positional: string[], fileFlags: string[] 
   return '';
 }
 
+/** One line, for output only Claude reads: indentation costs tokens and tells it nothing. */
+export function printCompact(value: unknown): void {
+  process.stdout.write(JSON.stringify(value) + '\n');
+}
+
 export function printJson(value: unknown): void {
   process.stdout.write(JSON.stringify(value, null, 2) + '\n');
 }

@@ -866,7 +866,9 @@ terminal" note, and it moves back once Claude carries on.
 A chat message that answers no question gets a **direct answer**. The board server runs
 `claude -p --tools Read,Grep,Glob` in the project (read-only, no MCP servers) and stores the reply as
 a message marked `chat`. One Claude session per card (`chatSession`) is resumed for each message, so
-it remembers the conversation and is told only what is new. A reply can carry an `offer`, which the
+it remembers the conversation and is told only what is new. After an hour without an answer Claude
+Code's prompt cache has expired, so a session of 50,000 tokens or more is not resumed then: a new one
+starts from the thread (`wentCold` in `src/server/chat-runner.ts`). A reply can carry an `offer`, which the
 board shows as buttons. A typed go-ahead moves the card only if Claude's previous message made that
 offer. A board runs at most two answers at once and gives one up after three minutes. A card In
 Progress or waiting on a question gets no direct answer: its message goes to the worker. The one
@@ -878,7 +880,9 @@ claimed with chat messages newer than its plan or result, `next` tells the worke
 precedence.
 
 The **board chat** (bottom right) uses the same runner, with one session for the whole board. Claude gets an
-overview of every card and the path of each card's file, and answers with `{reply, cards, actions}`; each
+overview of the open cards, the names of the finished ones and the path of each card's file. When the
+board changes, the session is told only the cards that differ (`told` in its stored session), not the
+whole overview again. It answers with `{reply, cards, actions}`; each
 entry in `cards` becomes a **Create a card** button. The conversation is kept in
 `.ticketrail/.runtime/board-chat.json`, which is not committed, so it stays on this machine. It is shown
 only in browsers on the machine serving the board, and only while `chatReplies` is on.

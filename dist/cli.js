@@ -338,7 +338,10 @@ function normalizeChatSession(raw) {
   return {
     id: raw.id,
     upTo: typeof raw.upTo === "string" ? raw.upTo : null,
-    card: typeof raw.card === "string" ? raw.card : ""
+    card: typeof raw.card === "string" ? raw.card : "",
+    ...typeof raw.at === "string" ? { at: raw.at } : {},
+    ...Number.isFinite(raw.tokens) ? { tokens: Number(raw.tokens) } : {},
+    ...raw.told && typeof raw.told === "object" && !Array.isArray(raw.told) ? { told: Object.fromEntries(Object.entries(raw.told).filter((e) => typeof e[1] === "string")) } : {}
   };
 }
 function normalizeWaiting(raw, fallbackAt) {
@@ -5410,6 +5413,8 @@ var FIELD_LIMIT = 24e3;
 var RELATED_LIMIT = 4e3;
 var BOARD_LIMIT = 4e4;
 var OVERVIEW_LIMIT = 600;
+var CACHE_MS = 60 * 6e4;
+var RESTART_TOKENS = 5e4;
 var BOARD_HISTORY = 40;
 var NEXT = ["none", "offer", "plan", "implement"];
 var CHAT_SCHEMA = JSON.stringify({
@@ -5450,7 +5455,7 @@ var BOARD_SCHEMA = JSON.stringify({
 });
 var BOARD_RULES = [
   "You are Claude, answering the user in the general chat of their Ticketrail board (a kanban board for work Claude does in this project). This chat is about the whole board and the project, not about one card.",
-  "Talk like a colleague in a chat: answer the latest message directly and briefly, in the language the user writes in. Markdown is fine, headings are not. Name cards as #number with their title. The overview below cuts long texts: open a card's file, or the code, when the answer depends on it; do not guess.",
+  "Talk like a colleague in a chat: answer the latest message directly and briefly, in the language the user writes in. Markdown is fine, headings are not. Name cards as #number with their title. The overview below cuts long texts and only names finished cards: open a card's file, or the code, when the answer depends on it; do not guess.",
   "You cannot edit files or run commands, so never say you did. Work on the project happens when a card is in Plan (a worker writes a plan for review) or Implement (a worker builds it).",
   ...actionRules("board"),
   `When the user wants something built, fixed or looked into that no card covers yet, but does not tell you to create a card, put suggestions in \`cards\` (at most ${MAX_CARD_IDEAS}) instead of using an action. The user gets a button for each that creates it in Backlog, so do not repeat the descriptions in the reply . Write each description so that someone without this chat can do the work. Leave \`cards\` empty otherwise: when you create the card with an action, for questions, for small talk, and for things you have suggested already.`,
@@ -5533,17 +5538,15 @@ var ChatRunner = class {
       return;
     }
     const told = `${digest(subject.rules).slice(0, 8)}-`;
-    const known = subject.session?.card.startsWith(told) && findTranscript(subject.session.id) ? subject.session : null;
+    const known = subject.session?.card.startsWith(told) && !wentCold(subject.session) && findTranscript(subject.session.id) ? subject.session : null;
     const sessionId = known?.id ?? randomUUID2();
     const context = subject.describe();
-    const fingerprint = told + digest(context);
+    const fingerprint = told + digest(context.told ? JSON.stringify(context.told) : context.text);
     const seen = known?.upTo ? subject.messages.findIndex((m) => m.id === known.upTo) : -1;
     const fresh = known ? subject.messages.slice(seen + 1) : subject.messages;
     const prompt = [
       ...known ? [] : [subject.rules],
-      ...known?.card === fingerprint ? [] : [`${known ? `The ${subject.name} has changed. It now reads` : `The ${subject.name}`}:
-
-${context}`],
+      ...known?.card === fingerprint ? [] : [contextFor(subject.name, context, known)],
       `${known ? "New in the chat" : "The chat so far"}, oldest first:
 
 ${fresh.map((m) => m.line).join("\n\n")}`,
@@ -5583,6 +5586,9 @@ ${fresh.map((m) => m.line).join("\n\n")}`,
       sessionId,
       upTo: subject.messages[subject.messages.length - 1].id,
       card: fingerprint,
+      told: context.told,
+      before: known?.tokens ?? 0,
+      tokens: null,
       detail: null,
       stopped: false,
       timedOut: false,
@@ -5609,6 +5615,7 @@ ${fresh.map((m) => m.line).join("\n\n")}`,
         return;
       }
       if (record?.type === "result") result = record;
+      run3.tokens = tokensOf(record) ?? run3.tokens;
       const detail = activityOf(record, this.store.root);
       if (detail && detail !== run3.detail) {
         run3.detail = detail;
@@ -5638,7 +5645,7 @@ ${fresh.map((m) => m.line).join("\n\n")}`,
       try {
         const subject = this.subject(id);
         if (!subject) {
-        } else if (result && !result.is_error && subject.reply(result.structured_output, { id: run3.sessionId, upTo: run3.upTo, card: run3.card })) {
+        } else if (result && !result.is_error && subject.reply(result.structured_output, sessionOf(run3))) {
           const after = this.subject(id);
           if (after?.open(run3.upTo)) this.launch(id, after);
         } else {
@@ -5668,6 +5675,40 @@ ${fresh.map((m) => m.line).join("\n\n")}`,
     }
   }
 };
+function sessionOf(run3) {
+  const compacted = run3.tokens !== null && run3.tokens < run3.before;
+  return {
+    id: run3.sessionId,
+    upTo: run3.upTo,
+    card: run3.card,
+    at: (/* @__PURE__ */ new Date()).toISOString(),
+    ...run3.tokens ? { tokens: run3.tokens } : {},
+    ...run3.told && !compacted ? { told: run3.told } : {}
+  };
+}
+function wentCold(session) {
+  return Boolean(session.at) && Date.now() - Date.parse(session.at) > CACHE_MS && (session.tokens ?? 0) >= RESTART_TOKENS;
+}
+function tokensOf(record) {
+  const usage = record?.type === "assistant" && !record.parent_tool_use_id ? record.message?.usage : null;
+  if (!usage) return null;
+  const sum = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].map((k) => typeof usage[k] === "number" ? usage[k] : 0).reduce((a, b) => a + b, 0);
+  return sum || null;
+}
+function contextFor(name2, now2, known) {
+  if (!known) return `The ${name2}:
+
+${now2.text}`;
+  const changes = known.told && now2.changes?.(known.told);
+  if (changes && changes.length < now2.text.length) {
+    return `The ${name2} has changed. This is all that is different, the rest is as you know it:
+
+${changes}`;
+  }
+  return `The ${name2} has changed. It now reads:
+
+${now2.text}`;
+}
 function answerable(task) {
   return task.column !== "in-progress" && !task.waiting && !pendingQuestion(task);
 }
@@ -5679,7 +5720,7 @@ function cardSubject(store, task) {
     messages: task.messages.map((m) => ({ id: m.id, line: line(m) })),
     session: task.chatSession,
     open: (after) => answerable(task) && unansweredMessages(task, after).length > 0 || stopMessage(task, after) !== null,
-    describe: () => describeCard(store, task),
+    describe: () => ({ text: describeCard(store, task) }),
     reply: (output, session) => {
       const text = replyText(output);
       if (!text) return false;
@@ -5799,32 +5840,72 @@ function folderLine(store, task) {
 function describeBoard(store) {
   const tasks = store.list();
   const folders = new Map(store.folders().map((f) => [f.id, f.name]));
-  const share = Math.floor(BOARD_LIMIT / Math.max(1, tasks.length * 3));
-  const limit = Math.min(OVERVIEW_LIMIT, Math.max(60, share));
-  const field = (name2, text) => {
+  const lanes = COLUMNS.map((column) => ({ column, cards: tasks.filter((t) => t.column === column) }));
+  const open3 = tasks.filter((t) => t.column !== "done").length;
+  const limit = Math.min(OVERVIEW_LIMIT, Math.max(60, Math.floor(BOARD_LIMIT / Math.max(1, open3 * 3))));
+  const field = (name3, text, max) => {
     const flat = text?.replace(/\s+/g, " ").trim();
-    return flat ? [`  ${name2}: ${flat.length > limit ? `${flat.slice(0, limit)}\u2026 (cut)` : flat}`] : [];
+    return flat ? [`  ${name3}: ${flat.length > max ? `${flat.slice(0, max)}\u2026 (cut)` : flat}`] : [];
   };
-  return [
-    `# Board "${store.projectName()}"
-Each card is a JSON file: ${path21.join(store.paths.tasks, "<id>.json")}, with its full description, plan, result, messages and activity.`,
-    folderLine(store),
-    ...standing(contextText(store, { folder: null }, CONTEXT_TEXT_LIMIT)),
-    ...COLUMNS.map((column) => {
-      const cards = tasks.filter((t) => t.column === column);
-      const lines = cards.map((t) => {
-        const facts = [`id ${t.id}`, t.type, t.labels.length ? `labels ${t.labels.join(", ")}` : null, t.folder && folders.has(t.folder) ? `folder ${folders.get(t.folder)}` : null];
-        const brief = share < 60 && column === "done";
-        return [
-          `- #${t.number} ${t.title} (${facts.filter(Boolean).join("; ")})`,
-          ...brief ? [] : [...field("Description", t.description), ...field("Plan", t.plan), ...field("Result", t.result)],
-          ...field("Waiting for the user to answer", pendingQuestion(t)?.text)
-        ].join("\n");
-      });
-      return `## ${COLUMN_LABELS[column]}
+  const name2 = (t) => {
+    const facts = [`id ${t.id}`, t.type, t.labels.length ? `labels ${t.labels.join(", ")}` : null, t.folder && folders.has(t.folder) ? `folder ${folders.get(t.folder)}` : null];
+    return `- #${t.number} ${t.title} (${facts.filter(Boolean).join("; ")})`;
+  };
+  const full = (t, max) => [
+    name2(t),
+    ...field("Description", t.description, max),
+    ...field("Plan", t.plan, max),
+    ...field("Result", t.result, max),
+    ...field("Waiting for the user to answer", pendingQuestion(t)?.text, max)
+  ].join("\n");
+  const intro = `# Board "${store.projectName()}"
+Each card is a JSON file: ${path21.join(store.paths.tasks, "<id>.json")}, with its full description, plan, result, messages and activity. Finished cards are only named here.`;
+  const folderText = folderLine(store);
+  const context = standing(contextText(store, { folder: null }, CONTEXT_TEXT_LIMIT));
+  const short = (value) => digest(JSON.stringify(value)).slice(0, 10);
+  const order = (cards) => cards.map((t) => `#${t.number}`).join(", ");
+  const told = { intro: short(intro), folders: short(folderText), context: short(context) };
+  for (const { column, cards } of lanes) {
+    if (column !== "done") told[`lane ${column}`] = short(order(cards));
+    for (const t of cards) {
+      told[`card ${t.id}`] = `#${t.number} ${short([column, name2(t), t.description, t.plan, t.result, pendingQuestion(t)?.text ?? null])}`;
+    }
+  }
+  return {
+    text: [
+      intro,
+      folderText,
+      ...context,
+      ...lanes.map(({ column, cards }) => {
+        const lines = cards.map((t) => column === "done" ? name2(t) : full(t, limit));
+        return `## ${COLUMN_LABELS[column]}
 ${lines.join("\n") || "(empty)"}`;
-    })
-  ].join("\n\n");
+      })
+    ].join("\n\n"),
+    told,
+    changes: (before) => {
+      const differs = (key) => before[key] !== told[key];
+      const gone = Object.keys(before).filter((key) => key.startsWith("card ") && !(key in told));
+      return [
+        ...differs("intro") ? [intro] : [],
+        ...differs("folders") ? [folderText] : [],
+        ...differs("context") ? context.length ? context : ["The standing context was removed. What it said no longer applies."] : [],
+        ...lanes.flatMap(({ column, cards }) => {
+          const changed = cards.filter((t) => differs(`card ${t.id}`));
+          const moved = column !== "done" && differs(`lane ${column}`);
+          if (!changed.length && !moved) return [];
+          return [
+            [
+              `## ${COLUMN_LABELS[column]}`,
+              ...moved ? [cards.length ? `Now holds, top first: ${order(cards)}` : "(empty now)"] : [],
+              ...changed.length ? ["New here or changed:", ...changed.map((t) => full(t, OVERVIEW_LIMIT))] : []
+            ].join("\n")
+          ];
+        }),
+        ...gone.length ? [`Deleted or archived: ${gone.map((key) => before[key].split(" ")[0]).join(", ")}`] : []
+      ].join("\n\n");
+    }
+  };
 }
 function line(m) {
   const who = m.role === "user" ? "User" : m.chat ? "You" : "The worker";
@@ -6619,6 +6700,9 @@ function textInput(args, positional, fileFlags = ["file"]) {
   if (!process.stdin.isTTY) return readStdin().trim();
   return "";
 }
+function printCompact(value) {
+  process.stdout.write(JSON.stringify(value) + "\n");
+}
 function printJson(value) {
   process.stdout.write(JSON.stringify(value, null, 2) + "\n");
 }
@@ -6630,6 +6714,31 @@ function withPaths(store, task) {
   return {
     ...task,
     attachments: task.attachments.map((a) => ({ ...a, path: store.filePath(a) }))
+  };
+}
+function forWorker(store, task) {
+  const {
+    activity: _activity,
+    session: _session,
+    sessionHistory: _sessionHistory,
+    resultHistory,
+    chatSession: _chatSession,
+    order: _order,
+    returnColumn: _returnColumn,
+    waiting: _waiting,
+    cancelRequested: _cancelRequested,
+    archived: _archived,
+    model: _model,
+    createdAt: _createdAt,
+    updatedAt: _updatedAt,
+    startedAt: _startedAt,
+    finishedAt: _finishedAt,
+    ...rest
+  } = withPaths(store, task);
+  const earlier = resultHistory.length;
+  return {
+    ...rest,
+    ...earlier ? { earlierResults: `${earlier} result(s) older than this one. If they matter, run: ticketrail show ${task.id}` } : {}
   };
 }
 var RELATED_FIELD_LIMIT = 8e3;
@@ -6650,7 +6759,8 @@ function relatedContext(store, task) {
     archived: r.archived,
     inProgress: r.column === "in-progress",
     description: clip3(r.description, r.id),
-    plan: clip3(r.plan, r.id),
+    // a card made from an investigation starts with a copy of its plan
+    plan: r.plan && r.plan === task.plan ? "(the same text as the plan of the card you claimed)" : clip3(r.plan, r.id),
     result: clip3(r.result, r.id),
     attachments: r.attachments.map((a) => ({ ...a, path: store.filePath(a) }))
   }));
@@ -7467,7 +7577,7 @@ function claimWorkable(store, spec) {
 }
 async function nextCommand(store, args) {
   const hooks = ensureHooks(store);
-  const say = (out) => printJson(
+  const say = (out) => printCompact(
     hooks ? {
       ...out,
       hooksNote: `Ticketrail just installed its Claude Code hooks into ${hooks}. They take effect in the next Claude Code session: tell the user to restart this worker session when convenient, so questions and permission prompts show up on the board.`
@@ -7508,7 +7618,7 @@ async function nextCommand(store, args) {
     ...spec.name ? { worker: spec.name } : {},
     // before the card: long output is cut at the end, and this must arrive
     ...context ? { context } : {},
-    task: withPaths(store, task),
+    task: forWorker(store, task),
     ...worktree ? {
       worktree: { path: worktree.path, branch: worktree.branch },
       worktreeNote: `You are working in the git worktree ${worktree.path}` + (worktree.branch ? ` on branch ${worktree.branch}` : "") + ". Make your changes there, not in the main checkout, and name the worktree and branch in your summary so the user can review and merge them."

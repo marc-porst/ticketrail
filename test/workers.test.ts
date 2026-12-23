@@ -59,6 +59,34 @@ describe('work filters', () => {
   });
 });
 
+describe('what next hands over', () => {
+  it('is what the work needs, not the bookkeeping of the board', async () => {
+    const card = store.create({ title: 'button', description: 'Make it blue', labels: ['ui'], type: 'bug' });
+    store.finish(card.id, 'FIRST-RESULT');
+    store.finish(card.id, 'SECOND-RESULT');
+    store.message(card.id, 'now green', 'user');
+    store.move(card.id, 'implement');
+    const { task } = await run(nextCommand, []);
+    expect(task).toMatchObject({ id: card.id, number: card.number, title: 'button', description: 'Make it blue', labels: ['ui'], type: 'bug', mode: 'implement', result: 'SECOND-RESULT' });
+    expect(task.messages.at(-1).text).toBe('now green');
+    expect(task.earlierResults).toContain(`1 result(s) older than this one. If they matter, run: ticketrail show ${card.id}`);
+    for (const left of ['activity', 'session', 'sessionHistory', 'resultHistory', 'chatSession', 'createdAt']) expect(task).not.toHaveProperty(left);
+    expect(JSON.stringify(task)).not.toContain('FIRST-RESULT');
+    // nothing is lost on the card itself
+    expect(store.get(card.id)!.resultHistory).toHaveLength(1);
+  });
+
+  it('gives the plan of an investigation once to the card made from it', async () => {
+    const from = store.create({ title: 'look', type: 'investigation' });
+    store.savePlan(from.id, 'THE-PLAN');
+    const made = store.create({ title: 'build', column: 'implement', related: [from.id] } as any);
+    store.update(made.id, (t) => void ((t.plan = 'THE-PLAN'), (t.derivedFrom = from.id)));
+    const out = await run(nextCommand, []);
+    expect(out.task.plan).toBe('THE-PLAN');
+    expect(out.relatedCards[0].plan).toMatch(/same text as the plan/);
+  });
+});
+
 describe('named workers', () => {
   it('claims only matching cards and records who claimed them', async () => {
     const back = store.create({ title: 'api', labels: ['backend'] });
