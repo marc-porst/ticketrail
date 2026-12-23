@@ -225,6 +225,10 @@ export function apiFor(projectId: string) {
       body: JSON.stringify({ raw, version, force }),
     }),
 
+  /** Adds to the end of a file; what is in it stays. */
+  appendContext: (scope: string, name: string, raw: string) =>
+    request<ContextDoc>(`${base}/context/${scope}/${encodeURIComponent(name)}/append`, { method: 'POST', body: JSON.stringify({ raw }) }),
+
   changeContext: (scope: string, name: string, changes: { name?: string; mode?: ContextMode }) =>
     request<ContextDoc>(`${base}/context/${scope}/${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify(changes) }),
 

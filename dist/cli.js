@@ -1586,6 +1586,22 @@ function writeContext(store, scope, name2, raw, expectedVersion, force = false) 
     return load(store, found);
   });
 }
+function appendContext(store, scope, name2, raw) {
+  const text = checkText(raw).trim();
+  if (!text) throw refuse(400, "There is no text to add");
+  return locked(store, () => {
+    const found = writable2(store, scope, name2);
+    const before = readText(store, found);
+    const gap = !before || /\n\r?\n$/.test(before) ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+    const added = `${gap}${text}
+`;
+    if (fs6.statSync(found.file).size + Buffer.byteLength(added) > MAX_CONTEXT_BYTES) {
+      throw refuse(413, `"${found.name}" would grow past the ${MAX_CONTEXT_BYTES / 1024} KB a context file can hold`);
+    }
+    fs6.appendFileSync(found.file, added, "utf8");
+    return load(store, found);
+  });
+}
 function changeContext(store, scope, name2, changes) {
   if (changes.mode !== void 0 && !isContextMode(changes.mode)) throw refuse(400, `Unknown mode "${changes.mode}"`);
   return locked(store, () => {
@@ -6339,6 +6355,13 @@ async function startServer(store, options = {}) {
     board(async (s, { req, res, params }) => {
       const body = await readJsonBody(req);
       sendJson(res, 200, writeContext(s, params.scope, params.name, body.raw, body.version, body.force === true));
+    })
+  );
+  router.post(
+    "/api/projects/:pid/context/:scope/:name/append",
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, appendContext(s, params.scope, params.name, body.raw));
     })
   );
   router.patch(

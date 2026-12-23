@@ -622,9 +622,24 @@ At the top you see roughly how many tokens the session holds, which helps to dec
 **Write a summary** has Claude write down what the session knows: decisions, important files, open points and what
 you prefer. It is a separate short Claude run on your account, only when you click. It reads an excerpt
 of up to about 15,000 tokens, has no tools, and leaves the folder's session alone, even while that is working. The
-summary is kept with its date, and marked once Claude has worked on. **Save as context file** turns it, or
-the part you selected, into a new [context file](#context-files) of the folder. Do that before a **Reset session**
-to keep what matters: a reset also removes the summary.
+summary is kept with its date, and marked as out of date, above and below the text, once Claude has worked on.
+
+**Save as context file** is on every section, and **Save** on every run and every project memory file. To take only a
+part, select the text and press **Save selection as context file**. A window shows the text first, so you can edit it
+and see roughly how many tokens it has. Then choose:
+
+- **Where it applies:** this folder or the whole project.
+- **Into which file:** a new one, or the end of a file that is already there. What is in that file always stays.
+
+It is a plain copy: no Claude run, no tokens, and the session's memory stays as it is. For a run you choose between
+Claude's messages alone and messages with steps; command output is left out. The file then opens under **Context** and
+works like any other [context file](#context-files). A new one starts as **Always**, so its text goes with
+the cards from then on.
+
+Tick **Reset this folder's session after saving** to start afresh in the same step. It is off each time you open the
+window, and the reset only happens once the text is saved. The session then forgets everything, not just the part you
+saved; the written summary and what you allowed **for this session** go too. If Claude is working, that run
+goes on and the next one starts fresh. A file on **Always** reaches the new session with its first card.
 
 The view only works in a browser on the machine serving the board. After a reset, or once Claude Code
 has cleaned up the session, what is left of its runs is in the **Session** tab of the cards.

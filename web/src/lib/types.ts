@@ -61,6 +61,7 @@ export {
   CLAUDE_MD,
   CLAUDE_MD_LINES,
   CONTEXT_TOKENS_WARN,
+  MAX_CONTEXT_BYTES,
   PROJECT_SCOPE,
   contextNameFrom,
   estimateTokens,

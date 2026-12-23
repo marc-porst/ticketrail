@@ -19,7 +19,7 @@ import { chooseFolder } from './folder-dialog.ts';
 import { BoardWatcher, type BoardEvent } from '../core/watch.ts';
 import { workerPresence } from '../core/presence.ts';
 import { createAgent, deleteAgent, listAgents, readAgent, writeAgent } from '../core/agents.ts';
-import { changeContext, createContext, deleteContext, listContext, readContext, writeContext } from '../core/context.ts';
+import { appendContext, changeContext, createContext, deleteContext, listContext, readContext, writeContext } from '../core/context.ts';
 import { createSkill, deleteSkill, deleteSkills, listSkills, readSkill, writeSkill } from '../core/skills.ts';
 import { forgetScans, importSkills, scanRepo } from '../core/skill-import.ts';
 import { COLUMNS, COLUMN_HINTS, COLUMN_LABELS, isColumn, isTaskType, stopMessage, TASK_TYPES } from '../core/task.ts';
@@ -566,6 +566,14 @@ export async function startServer(
     board(async (s, { req, res, params }) => {
       const body = await readJsonBody(req);
       sendJson(res, 200, writeContext(s, params.scope, params.name, body.raw, body.version, body.force === true));
+    }),
+  );
+
+  router.post(
+    '/api/projects/:pid/context/:scope/:name/append',
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, appendContext(s, params.scope, params.name, body.raw));
     }),
   );
 
