@@ -38,6 +38,8 @@ export function FoldersModal({
   onUpdate,
   onDelete,
   onStopSession,
+  contextFiles = {},
+  onOpenContext,
 }: {
   folders: Folder[];
   tasks: Task[];
@@ -48,6 +50,9 @@ export function FoldersModal({
   onUpdate: (id: string, changes: FolderChanges) => Promise<unknown>;
   onDelete: (id: string) => Promise<unknown>;
   onStopSession?: (id: string) => Promise<unknown>;
+  /** How many context files each folder has. */
+  contextFiles?: Record<string, number>;
+  onOpenContext?: (id: string) => void;
 }) {
   const [draft, setDraft] = useState('');
   const [ownSession, setOwnSession] = useState(false);
@@ -95,6 +100,7 @@ export function FoldersModal({
         <ul className="min-h-0 flex-1 divide-y divide-[var(--color-line)] overflow-y-auto">
           {folders.map((folder, i) => {
             const count = tasks.filter((t) => t.folder === folder.id).length;
+            const files = contextFiles[folder.id] ?? 0;
             return (
               <li key={folder.id} className="flex flex-col gap-2 px-5 py-3">
                 <div className="flex items-center gap-2">
@@ -153,6 +159,16 @@ export function FoldersModal({
                       )}
                     />
                   ))}
+                  {onOpenContext && (
+                    <button
+                      onClick={() => onOpenContext(folder.id)}
+                      aria-label={`Context of ${folder.name}`}
+                      title="Markdown files Claude gets with this folder's cards only"
+                      className="ml-auto rounded px-1.5 py-0.5 text-[11.5px] text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
+                    >
+                      Context{files ? ` · ${files}` : ''}
+                    </button>
+                  )}
                 </div>
 
                 <FolderSession
@@ -167,6 +183,7 @@ export function FoldersModal({
                   <div className="flex items-center gap-2 rounded-md bg-red-950/40 px-2.5 py-2 text-[12px] text-red-200">
                     <span className="flex-1">
                       Delete “{folder.name}”? {count ? `Its ${count} card${count === 1 ? '' : 's'} stay on the board, unfiled.` : 'It holds no cards.'}
+                      {files > 0 && ` Its ${files === 1 ? 'context file is' : `${files} context files are`} deleted with it.`}
                     </span>
                     <button
                       onClick={() => {

@@ -1052,7 +1052,7 @@ order, so the top card you see in Implement is the one picked up next. Dragging 
 
 To sort folders, drag a folder's header above another folder's header, or onto the empty bottom of a lane to put it last. Folder order is the same in every lane, so sorting in one lane sorts them everywhere.
 
-Deleting a folder keeps its cards, unfiled.
+Deleting a folder keeps its cards, unfiled. Its [context files](#context-files) are deleted.
 
 A folder can also run with its **own session**: the board server starts a Claude Code session for it
 when one of its cards is queued, and no other worker takes those cards. Switch it with the checkbox
@@ -1066,6 +1066,68 @@ ticketrail folder add "Billing" --own-session         # a folder with its own se
 ticketrail folder session "Billing" off               # on | off | reset (forget the conversation)
 ticketrail folders                                    # list, with card counts
 ```
+
+## Context files
+
+**Context** in the header holds what Claude should always know, as Markdown files you write right on the
+board: for the whole project, or for the cards of one folder. You can also open a folder's files with
+**Context** in its row under **Folders**.
+
+| File | Where it is | Who gets it |
+|---|---|---|
+| The project's `CLAUDE.md` | in the project folder (or `.claude/CLAUDE.md`, if only that exists) | every Claude Code session of the project; Claude Code loads it by itself |
+| Other project files | `.ticketrail/context/project/` | every card |
+| A folder's files, a `CLAUDE.md` included | `.ticketrail/context/folders/<folder-id>/` | only the cards in that folder, on top of the project's |
+
+**+** next to **Project** or a folder's name creates a file. The editor has buttons for headings, bold,
+lists, links and code, and a preview. Save with the button or ⌘S / Ctrl+S; you are warned before unsaved text is
+lost. Creating never overwrites an existing file, and if a file changed on disk while you were
+editing, you choose to reload or overwrite.
+
+**Templates.** A new file starts empty or from a template: a guide for the project or the folder, or a smaller
+file for style and design, terms, or decisions. Under each heading a hint (`<!-- Hint: … -->`) says what belongs
+there, with an example. Write below the hints, not inside them. They are for you: a card comes without the hints
+and without headings you left empty, and a template you have not filled in is not passed on at all. In the project's
+`CLAUDE.md` Claude Code leaves out the hints by itself, but not empty headings, so delete those you do not need.
+Claude can still see hints when it opens the file itself, for example one set to **On demand**.
+
+**When Claude gets a file.** Each file has a switch; the project's `CLAUDE.md` has none, because Claude Code
+always loads it.
+
+| Setting | What it does |
+|---|---|
+| **Always** (the default) | The text comes with the card. |
+| **On demand** | Claude is told what the file is about (its first heading) and reads it when it helps. |
+| **Off** | Claude is told nothing about it. |
+
+**What it costs.** The view shows roughly how many tokens each file has and how many every card starts with.
+A session that works several cards gets a text once, and again only when it changed. `next` prints at
+most 12,000 characters of context; Claude is told to open a file that does not fit.
+
+**When changes count.** From the next card on, in running sessions too. A card already being worked keeps
+what it started with. If the project's `CLAUDE.md` changed, `next` tells the session to read it again. In a
+linked git worktree the `CLAUDE.md` of that worktree counts.
+
+**Keeping folders apart.** A card never comes with another folder's files. But a worker that takes cards of
+several folders in one conversation still remembers the earlier ones; it is told to disregard them. For a
+strict separation give the folder [its own session](#a-folder-with-its-own-session-no-terminal-needed-).
+All sessions work in the same project folder, so a file search could still come across another folder's files.
+
+Renaming a folder changes nothing for its files. Deleting a folder deletes them too; the question before
+it says how many. A card's chat knows the same context as the card, the board chat only the project's.
+A folder's own session has to ask on the card before it changes files in `.ticketrail/context/` with its
+editing tools.
+
+The files are meant to be committed, like the cards. To keep them to yourself, add
+`.ticketrail/context/` to `.gitignore`. Only `.md` files in the places above can be reached from the board, up
+to 256 KB each; a symlinked file is shown but not changed.
+
+```bash
+ticketrail context <id>        # the context files that apply to a card, in full
+```
+
+A project set up before this existed gets the updated skill with `ticketrail init --force`. The files reach
+Claude without it as well.
 
 ## Skills
 
@@ -1259,6 +1321,7 @@ plan <id> --file <plan.md>       store the plan, move to Planned
 done <id> --file <summary.md>    store the result, move to Done
 fail <id> "reason"               stop and hand the card back to the user
 files <id>                       the card's attachments, with paths to open   -> JSON
+context <id>                     the context files that apply to the card, in full
 attach <id> <file>...            attach a file to the card
 detach <id> <fileId>             remove an attachment
 
@@ -1327,6 +1390,8 @@ the runs' entries are in `.ticketrail/sessions/<card>/<run>.json`. See [The Sess
 A chat message can carry a question's `options` (with `multiSelect`, `header`, and `group` for
 questions asked together), and an answer the `choices` picked. A card held up by its worker's
 terminal has a `waiting` note (`kind`, `text`, `at`), which only lasts while it sits on User Input.
+
+Your [context files](#context-files) are in `.ticketrail/context/`, with their switches in its `settings.json`.
 
 Commit `.ticketrail/tasks/` — the board is part of the project. `.locks/`, `.runtime/` and
 `sessions/` are ignored; the session copies can contain anything a command printed.

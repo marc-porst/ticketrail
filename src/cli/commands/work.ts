@@ -6,6 +6,7 @@ import { isWorkerName, type ActivityKind, type Message, type Task } from '../../
 import { flagBool, flagList, flagNumber, flagString, type Args } from '../args.ts';
 import { printJson, textInput } from '../io.ts';
 import { relatedContext, withPaths } from './attach.ts';
+import { deliverContext } from '../../core/context.ts';
 import { agentExists, readAgent } from '../../core/agents.ts';
 import { describeFilter, isEmptyFilter, matchesFilter, parseFilter, type WorkFilter } from '../../core/filter.ts';
 import { folderWorkerName, mayClaim, type Folder } from '../../core/folder.ts';
@@ -204,11 +205,18 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
   const folder = task.folder ? store.findFolder(task.folder) : null;
   const agent = task.agent ? readAgent(store.root, task.agent) : null;
   const worktree = findWorktree();
+  const context = deliverContext(store, task, {
+    session: process.env.CLAUDE_CODE_SESSION_ID,
+    pointers: Boolean(agent),
+    worktree: Boolean(worktree),
+  });
   say({
     status: 'claimed',
     mode: task.mode,
     type: task.type,
     ...(spec.name ? { worker: spec.name } : {}),
+    // before the card: long output is cut at the end, and this must arrive
+    ...(context ? { context } : {}),
     task: withPaths(store, task),
     ...(worktree
       ? {
@@ -241,7 +249,7 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
         }
       : {}),
     ...(agent ? { agent: { name: agent.name, description: agent.description, path: agent.path } } : {}),
-    guidance: agent ? delegationFor(task, agent.path) : guidanceFor(task),
+    guidance: agent ? delegationFor(task, agent.path, Boolean(context?.project || context?.folder)) : guidanceFor(task),
   });
 }
 
@@ -249,14 +257,16 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
  * A card with an agent is handed to that subagent. The worker stays a thin
  * dispatcher: the subagent's work never fills the worker's own context.
  */
-function delegationFor(task: Task, agentPath: string): string {
+function delegationFor(task: Task, agentPath: string, hasContext: boolean): string {
   const name = task.agent!;
   return (
     `This card is assigned to the project agent "${name}". Do not do the work yourself: delegate the whole card ` +
     `to it with the Agent tool (subagent_type "${name}"). If that agent type is unknown to this session ` +
     `(it was created after the session started), use a general-purpose subagent and tell it to follow ${agentPath} ` +
     'as its instructions. In the prompt, give it the card id, title, description, plan, attachment paths and ' +
-    'related-card context from this output, tell it to log milestones with ticketrail log <id> "...", ' +
+    'related-card context from this output, ' +
+    (hasContext ? `tell it to run ticketrail context ${task.id} first and follow what that prints, ` : '') +
+    'tell it to log milestones with ticketrail log <id> "...", ' +
     `and give it this instruction: ${guidanceFor(task)} If it cannot finish, it must run ticketrail fail <id> "reason". ` +
     'When the subagent returns, run ticketrail check <id>; if the card is still In Progress, finish it yourself ' +
     "from the subagent's report with the same command."

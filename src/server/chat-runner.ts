@@ -17,6 +17,7 @@ import {
   type Mode,
   type Task,
 } from '../core/task.ts';
+import { CONTEXT_TEXT_LIMIT, contextText } from '../core/context.ts';
 import { findTranscript } from '../core/model.ts';
 import { findClaude, lastLine, NO_CLAUDE } from './claude.ts';
 
@@ -500,6 +501,7 @@ function describeCard(store: Store, task: Task): string {
   return [
     `# #${task.number} ${task.title}\nLane: ${task.column}${task.type ? `, type: ${task.type}` : ''}${task.labels.length ? `, labels: ${task.labels.join(', ')}` : ''}`,
     folderLine(store, task),
+    ...standing(contextText(store, task, CONTEXT_TEXT_LIMIT)),
     ...(task.type === 'question' || task.type === 'investigation' ? [`A ${task.type} card never leads to code changes, so never offer to implement it.`] : []),
     ...field('Description', task.description),
     ...field('Plan', task.plan),
@@ -516,6 +518,11 @@ function describeCard(store: Store, task: Task): string {
           .join('\n'),
       ),
   ].join('\n\n');
+}
+
+/** The user's context files, set apart from the card's own text. */
+function standing(text: string): string[] {
+  return text ? [`# Standing context\nThe user wrote this for all work here. Take it into account like a CLAUDE.md.\n\n${text}`] : [];
 }
 
 /** The folders by name, empty ones too, and where this card is. */
@@ -542,6 +549,7 @@ function describeBoard(store: Store): string {
   return [
     `# Board "${store.projectName()}"\nEach card is a JSON file: ${path.join(store.paths.tasks, '<id>.json')}, with its full description, plan, result, messages and activity.`,
     folderLine(store),
+    ...standing(contextText(store, { folder: null }, CONTEXT_TEXT_LIMIT)),
     ...COLUMNS.map((column) => {
       const cards = tasks.filter((t) => t.column === column);
       const lines = cards.map((t) => {

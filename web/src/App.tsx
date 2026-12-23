@@ -46,11 +46,12 @@ import {
 import { FolderDragFace } from './components/FolderGroup.tsx';
 import { cx, labelTone } from './lib/ui.ts';
 import { matchesSearch, searchTerms } from './lib/search.ts';
-import { MAX_RELATED, needsUser, type Column, type AgentSummary, type NotificationSettings, type SkillSummary, type Task } from './lib/types.ts';
+import { MAX_RELATED, needsUser, type Column, type AgentSummary, type ContextListing, type NotificationSettings, type SkillSummary, type Task } from './lib/types.ts';
 
 // The skills view brings a syntax highlighter; load it only when it is opened.
 const SkillsModal = lazyView(() => import('./components/SkillsModal.tsx').then((m) => m.SkillsModal));
 const AgentsModal = lazyView(() => import('./components/AgentsModal.tsx').then((m) => m.AgentsModal));
+const ContextModal = lazyView(() => import('./components/ContextModal.tsx').then((m) => m.ContextModal));
 const RelationsModal = lazyView(() => import('./components/RelationsModal.tsx').then((m) => m.RelationsModal));
 
 export default function App() {
@@ -96,6 +97,36 @@ export default function App() {
   const [relationsOpen, setRelationsOpen] = useState(false);
   /** The open space's agents: the header count and the card's agent picker. */
   const [agents, setAgents] = useState<AgentSummary[]>([]);
+
+  /** The scope the context view is open on ("project" or a folder), or null while it is closed. */
+  const [contextScope, setContextScope] = useState<string | null>(null);
+  const [context, setContext] = useState<ContextListing | null>(null);
+  const folderKey = (snapshot?.folders ?? []).map((f) => f.id).join();
+
+  // the counts in the header and under Folders; a deleted folder takes its files along
+  useEffect(() => {
+    setContext(null);
+    if (!api) return;
+    let live = true;
+    const load = () =>
+      api.context().then(
+        (found) => live && Array.isArray(found?.project) && setContext(found),
+        () => {
+          /* an older server has no context route: no counts, nothing else changes */
+        },
+      );
+    void load();
+    window.addEventListener('focus', load);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', load);
+    };
+  }, [api, folderKey]);
+  const contextFiles = useMemo(
+    () => Object.fromEntries(Object.entries(context?.folders ?? {}).map(([id, files]) => [id, files.length])),
+    [context],
+  );
+  const contextCount = (context?.project.length ?? 0) + Object.values(contextFiles).reduce((a, b) => a + b, 0);
 
   // reload on focus too: an agent file may have been added in the editor
   useEffect(() => {
@@ -508,6 +539,15 @@ export default function App() {
 
         <nav className="flex items-center gap-1 text-[12px] text-zinc-400" aria-label="Board tools">
           <button
+            onClick={() => setContextScope('project')}
+            aria-label={contextCount ? `Context · ${contextCount}` : 'Context'}
+            className="pk-press inline-flex items-center rounded-lg px-2.5 py-1.5 font-medium hover:bg-white/[0.06] hover:text-zinc-100"
+            title="CLAUDE.md and other Markdown files Claude gets with the cards of this project or of one folder"
+          >
+            Context
+            {contextCount ? <span className="pk-num ml-1.5 rounded bg-white/[0.06] px-1 font-mono text-[10px] text-zinc-400">{contextCount}</span> : null}
+          </button>
+          <button
             onClick={() => setSkillsOpen(true)}
             aria-label={skillCount ? `Skills · ${skillCount}` : 'Skills'}
             className="pk-press inline-flex items-center rounded-lg px-2.5 py-1.5 font-medium hover:bg-white/[0.06] hover:text-zinc-100"
@@ -744,7 +784,25 @@ export default function App() {
           onUpdate={(id, changes) => run(() => api!.updateFolder(id, changes))}
           onDelete={(id) => run(() => api!.deleteFolder(id))}
           onStopSession={(id) => run(() => api!.stopFolderSession(id))}
+          contextFiles={contextFiles}
+          onOpenContext={(id) => {
+            setFoldersOpen(false);
+            setContextScope(id);
+          }}
         />
+      )}
+
+      {contextScope && api && (
+        <Suspense fallback={null}>
+          <ContextModal
+            key={selected}
+            api={api}
+            folders={folders}
+            initialScope={contextScope}
+            onClose={() => setContextScope(null)}
+            onChanged={setContext}
+          />
+        </Suspense>
       )}
 
       {skillsOpen && api && (

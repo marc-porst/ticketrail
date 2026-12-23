@@ -1,3 +1,4 @@
+import { contextText, countFolderContext } from '../../core/context.ts';
 import fs from 'node:fs';
 import type { Store } from '../../core/store.ts';
 import {
@@ -222,6 +223,14 @@ export function statusCommand(store: Store): void {
   if (!tasks.length) console.log('  the board is empty');
 }
 
+/** `context <card>`: the context files that apply to a card, in full. */
+export function contextCommand(store: Store, positional: string[]): void {
+  const [ref] = positional;
+  const task = ref ? store.find(ref) : null;
+  if (!task) throw new Error(ref ? `No task with id "${ref}"` : 'Usage: ticketrail context <card id or #number>');
+  console.log(contextText(store, task) || `No context files apply to #${task.number}.`);
+}
+
 /** `folders`: every folder on the board, with how many cards each holds. */
 export function foldersCommand(store: Store): void {
   const tasks = store.list();
@@ -268,8 +277,9 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
     }
     case 'remove': {
       const folder = resolve();
+      const files = countFolderContext(store, folder.id);
       store.deleteFolder(folder.id);
-      return console.log(`folder "${folder.name}" removed; its cards are kept, unfiled`);
+      return console.log(`folder "${folder.name}" removed${files ? ` with its ${files} context file(s)` : ''}; its cards are kept, unfiled`);
     }
     default:
       throw new Error(usage);

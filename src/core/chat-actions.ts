@@ -1,4 +1,5 @@
 import { BoardChat } from './board-chat.ts';
+import { countFolderContext } from './context.ts';
 import { cleanFolderName, type Folder } from './folder.ts';
 import { refuse, type Store } from './store.ts';
 import { MAX_ACTIONS, undoProblem, type ChatAction } from './chat-action.ts';
@@ -209,7 +210,7 @@ function run(store: Store, own: string | null, r: Request): Outcome {
     }
     case 'delete_folder': {
       const folder = existingFolder(store, r.folder);
-      return { state: 'confirm', text: `Delete folder ${folder.name}`, folder: folder.id };
+      return { state: 'confirm', text: `Delete folder ${folder.name}${contextNote(store, folder.id)}`, folder: folder.id };
     }
     case 'move_card': {
       const task = cardFor(store, own, r.card);
@@ -284,9 +285,10 @@ function remove(store: Store, action: ChatAction): ChatAction {
     const folder = store.folders().find((f) => f.id === action.folder);
     if (!folder) throw refuse(404, 'The folder is gone already.');
     const cards = store.list().filter((t) => t.folder === folder.id).length;
+    const files = contextNote(store, folder.id);
     store.deleteFolder(folder.id);
     const kept = cards ? `; its ${cards === 1 ? 'card is' : `${cards} cards are`} in no folder now` : '';
-    return { id: action.id, at: now(), state: 'done', text: `Deleted folder ${folder.name}${kept}` };
+    return { id: action.id, at: now(), state: 'done', text: `Deleted folder ${folder.name}${files}${kept}` };
   }
   const { deleted } = store.deleteTask(action.card!);
   return { id: action.id, at: now(), state: 'done', text: `Deleted #${deleted.number} ${deleted.title}` };
@@ -295,11 +297,13 @@ function remove(store: Store, action: ChatAction): ChatAction {
 function undo(store: Store, action: ChatAction): ChatAction {
   const problem = undoProblem(action, store.list({ includeArchived: true }), store.folders());
   if (problem) throw refuse(409, `This can't be undone any more: ${problem}.`);
+  const filled = Boolean(action.newFolder && countFolderContext(store, action.newFolder));
+  if (filled && !action.card) throw refuse(409, "This can't be undone any more: the folder has context files in it.");
   if (action.created) store.deleteTask(action.card!);
   else if (action.card) store.undoFromChat(action.card, action);
   else if (action.renamed) store.updateFolder(action.folder!, { name: action.renamed.from });
   const folder = action.newFolder;
-  if (folder && store.folders().some((f) => f.id === folder) && !store.list({ includeArchived: true }).some((t) => t.folder === folder)) {
+  if (folder && !filled && store.folders().some((f) => f.id === folder) && !store.list({ includeArchived: true }).some((t) => t.folder === folder)) {
     store.deleteFolder(folder);
   }
   return { ...action, at: now(), state: 'undone' };
@@ -315,6 +319,12 @@ function editAction(store: Store, card: string | null, messageId: string, action
   };
   if (card) store.update(card, (task) => apply(task.messages));
   else new BoardChat(store).edit(apply);
+}
+
+/** The context files that go with a folder, as part of a sentence about deleting it. */
+function contextNote(store: Store, folder: string): string {
+  const n = countFolderContext(store, folder);
+  return n ? ` and its ${n === 1 ? 'context file' : `${n} context files`}` : '';
 }
 
 const name = (task: Pick<Task, 'number' | 'title'>) => `#${task.number} ${task.title}`;

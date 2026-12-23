@@ -40,6 +40,7 @@ only through the commands below.
 {{pk}} done <id> --file p   # store the result, card -> Done
 {{pk}} fail <id> "reason"   # stop and hand the card back to the user
 {{pk}} files <id>           # the card's attachments, with paths to open -> JSON
+{{pk}} context <id>         # the user's context files for this card, in full
 {{pk}} attach <id> <file>   # attach a file to the card (a screenshot you took, a log)
 {{pk}} detach <id> <fileId> # remove an attachment
 {{pk}} status               # human-readable board summary
@@ -91,6 +92,15 @@ Implement. You do not need to do that yourself unless asked.
 Labels (`task.labels`) are free-text tags with no behaviour — read them for context, and set
 them with `label <id> --add <label>` when a card obviously belongs to an area you are already
 tagging.
+
+## Standing context
+
+The user can write Markdown files for the whole project and for a folder. `next` hands them over as
+`context`: follow them like a CLAUDE.md. Its `note` says what each `status` means (`read` = open that
+path before you start, `on-demand` = only if it helps, `unchanged` = you got it with an earlier card).
+Only the folder context that came with **this** card applies; forget what an earlier card's folder said.
+`{{pk}} context <id>` prints it all again, for instance after your conversation was compacted.
+Do not edit these files unless the user asks for it.
 
 ## Related cards
 

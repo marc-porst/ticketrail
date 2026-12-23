@@ -8,6 +8,7 @@ import { displayName, safeExtension } from './files.ts';
 import { claudeHome, modelLabel } from './model.ts';
 import { SessionReader, isTranscriptPath, lastEntries, type SessionEntry } from './transcript.ts';
 import { isSkillName } from './skill-rules.ts';
+import { removeFolderContext } from './context.ts';
 import {
   type Folder,
   type FolderColor,
@@ -788,7 +789,7 @@ export class Store {
   }
 
   /**
-   * Remove a folder. Its cards are kept and become unfiled, in the same lock
+   * Remove a folder and its context files. Its cards are kept and become unfiled, in the same lock
    * (withLock is not reentrant, so the cards are saved directly).
    */
   deleteFolder(id: string): Folder[] {
@@ -804,6 +805,7 @@ export class Store {
       }
       const rest = folders.filter((f) => f.id !== id);
       this.saveFolders(rest);
+      removeFolderContext(this, id);
       return rest;
     });
   }

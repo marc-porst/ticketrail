@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/core/store.ts
-import fs5 from "fs";
-import path6 from "path";
+import fs7 from "fs";
+import path8 from "path";
 
 // src/core/paths.ts
 import fs from "fs";
@@ -31,6 +31,8 @@ function pathsFor(root) {
     workers: path.join(data, ".runtime", "workers"),
     config: path.join(data, "config.json"),
     folders: path.join(data, "folders.json"),
+    context: path.join(data, "context"),
+    contextSettings: path.join(data, "context", "settings.json"),
     boardLock: path.join(data, ".locks", "board.lock"),
     serverInfo: path.join(data, ".runtime", "server.json")
   };
@@ -790,37 +792,37 @@ function cut(text) {
 }
 function toSessionEntries(records, options = {}) {
   const names = options.names ?? /* @__PURE__ */ new Map();
-  const entries = [];
+  const entries2 = [];
   for (const record of records) {
     if (record?.isMeta) continue;
     const content = record?.message?.content;
     if (!Array.isArray(content)) continue;
     const at = typeof record.timestamp === "string" ? record.timestamp : (/* @__PURE__ */ new Date()).toISOString();
-    const base = `${record.__offset ?? record.uuid ?? entries.length}`;
+    const base = `${record.__offset ?? record.uuid ?? entries2.length}`;
     const subagent = record.isSidechain === true ? { subagent: true } : {};
     content.forEach((block, i) => {
       const id = `${base}:${i}`;
       if (record.type === "assistant") {
         if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
-          entries.push({ id, at, kind: "text", text: block.text, ...subagent });
+          entries2.push({ id, at, kind: "text", text: block.text, ...subagent });
         } else if (block?.type === "tool_use" && typeof block.name === "string") {
           if (typeof block.id === "string") names.set(block.id, block.name);
-          const { summary, detail } = describeTool(block.name, block.input, options.root);
-          entries.push({
+          const { summary: summary2, detail } = describeTool(block.name, block.input, options.root);
+          entries2.push({
             id,
             at,
             kind: "tool",
             tool: block.name,
             ...typeof block.id === "string" ? { toolId: block.id } : {},
-            summary,
-            ...detail && detail !== summary ? { detail } : {},
+            summary: summary2,
+            ...detail && detail !== summary2 ? { detail } : {},
             ...subagent
           });
         }
       } else if (record.type === "user" && block?.type === "tool_result") {
         const toolId = typeof block.tool_use_id === "string" ? block.tool_use_id : void 0;
         const tool = toolId ? names.get(toolId) : void 0;
-        entries.push({
+        entries2.push({
           id,
           at,
           kind: "result",
@@ -833,7 +835,7 @@ function toSessionEntries(records, options = {}) {
       }
     });
   }
-  return entries;
+  return entries2;
 }
 function isTranscriptPath(file, home) {
   if (!path5.isAbsolute(file) || path5.extname(file) !== ".jsonl") return false;
@@ -883,11 +885,11 @@ var SessionReader = class {
     if (this.calls.size) out.push(...this.readAgents());
     return out;
   }
-  track(entries) {
-    for (const e of entries) {
+  track(entries2) {
+    for (const e of entries2) {
       if (e.kind === "tool" && e.toolId && e.tool && AGENT_TOOLS.has(e.tool)) this.calls.add(e.toolId);
     }
-    return entries;
+    return entries2;
   }
   readAgents() {
     const dir = subagentDir(this.transcript);
@@ -904,11 +906,11 @@ var SessionReader = class {
       for (const [file, state] of this.agents) {
         const read = readTranscript(file, state.offset, null, this.maxBytes);
         state.offset = read.next;
-        const entries = toSessionEntries(read.records, { root: this.root, names: this.names });
-        if (!entries.length) continue;
+        const entries2 = toSessionEntries(read.records, { root: this.root, names: this.names });
+        if (!entries2.length) continue;
         found = true;
-        this.track(entries);
-        for (const e of entries) {
+        this.track(entries2);
+        for (const e of entries2) {
           if (state.count >= MAX_SUBAGENT_ENTRIES) break;
           state.count++;
           out.push({ ...e, id: `${state.agent}:${e.id}`, subagent: true, parent: e.parent ?? state.parent });
@@ -936,23 +938,27 @@ var SessionReader = class {
     }
   }
 };
-function lastEntries(entries, max) {
-  const own = entries.filter((e) => !e.parent);
-  if (own.length <= max) return { entries, cut: false };
+function lastEntries(entries2, max) {
+  const own = entries2.filter((e) => !e.parent);
+  if (own.length <= max) return { entries: entries2, cut: false };
   const kept = new Set(own.slice(-max).map((e) => e.id));
   const calls = new Set(own.slice(-max).flatMap((e) => e.toolId ? [e.toolId] : []));
   let grew = true;
   while (grew) {
     grew = false;
-    for (const e of entries) {
+    for (const e of entries2) {
       if (e.parent && calls.has(e.parent) && e.kind === "tool" && e.toolId && !calls.has(e.toolId)) {
         calls.add(e.toolId);
         grew = true;
       }
     }
   }
-  return { entries: entries.filter((e) => kept.has(e.id) || e.parent !== void 0 && calls.has(e.parent)), cut: true };
+  return { entries: entries2.filter((e) => kept.has(e.id) || e.parent !== void 0 && calls.has(e.parent)), cut: true };
 }
+
+// src/core/context.ts
+import fs6 from "fs";
+import path7 from "path";
 
 // src/core/permissions.ts
 var RULE_LISTS = ["allow", "ask", "deny"];
@@ -1020,7 +1026,12 @@ function rightsKey(folder) {
 function sessionPermissions(folder, root, foldersFile) {
   return {
     allow: [.../* @__PURE__ */ new Set([...folder.rules.allow, ...folder.sessionRules])],
-    ask: [...folder.rules.ask, `Edit(${filesUnder(root, ".claude/settings.json")})`, `Edit(${filesUnder(root, ".claude/settings.local.json")})`],
+    ask: [
+      ...folder.rules.ask,
+      `Edit(${filesUnder(root, ".claude/settings.json")})`,
+      `Edit(${filesUnder(root, ".claude/settings.local.json")})`,
+      `Edit(${filesUnder(foldersFile.replace(/[\\/][^\\/]*$/, ""), "context/**")})`
+    ],
     deny: [...folder.rules.deny, `Edit(${filesUnder(foldersFile, "").replace(/\/$/, "")})`]
   };
 }
@@ -1151,6 +1162,594 @@ function folderWorkerName(folder) {
   return `folder-${slug || folder.id.slice(-6)}`;
 }
 
+// src/core/skills.ts
+import crypto from "crypto";
+import fs5 from "fs";
+import path6 from "path";
+var SKILL_FILE = "SKILL.md";
+function skillsDir(root) {
+  return path6.join(root, ".claude", "skills");
+}
+function skillVersion(raw) {
+  return crypto.createHash("sha1").update(raw).digest("hex").slice(0, 12);
+}
+function locate(root, name2) {
+  if (!isSkillName(name2)) {
+    throw refuse(400, `"${name2}" is not a valid skill name: use lowercase letters, digits and single hyphens, at most 64 characters`);
+  }
+  const base = skillsDir(root);
+  const dir = path6.join(base, name2);
+  const isLink = (file) => {
+    try {
+      return fs5.lstatSync(file).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  };
+  return { dir, linked: isLink(dir) || isLink(path6.join(dir, SKILL_FILE)) };
+}
+function existing(root, name2) {
+  const found = locate(root, name2);
+  if (!fs5.existsSync(path6.join(found.dir, SKILL_FILE))) throw refuse(404, `No skill named "${name2}"`);
+  return found;
+}
+function writable(root, name2) {
+  const { dir, linked } = existing(root, name2);
+  if (linked) throw refuse(403, `"${name2}" is a symlink to somewhere else; edit it where it lives`);
+  return dir;
+}
+function listFiles(dir, prefix = "") {
+  const out = [];
+  let entries2;
+  try {
+    entries2 = fs5.readdirSync(path6.join(dir, prefix), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries2) {
+    if (entry.name.startsWith(".")) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...listFiles(dir, rel));
+    else if (rel !== SKILL_FILE) out.push(rel);
+    if (out.length >= 200) break;
+  }
+  return out.sort();
+}
+function summarize(name2, dir, linked, raw) {
+  const file = path6.join(dir, SKILL_FILE);
+  const { frontmatter, body, valid } = parseFrontmatter(raw);
+  return {
+    name: name2,
+    description: frontmatter.description ?? "",
+    managed: MANAGED_SKILLS.includes(name2),
+    readonly: linked,
+    files: listFiles(dir),
+    updatedAt: fs5.statSync(file).mtime.toISOString(),
+    raw,
+    frontmatter,
+    frontmatterValid: valid,
+    body,
+    version: skillVersion(raw),
+    path: file
+  };
+}
+function listSkills(root) {
+  let entries2;
+  try {
+    entries2 = fs5.readdirSync(skillsDir(root));
+  } catch {
+    return [];
+  }
+  const skills = [];
+  for (const name2 of entries2.sort()) {
+    if (!isSkillName(name2)) continue;
+    try {
+      const { raw, frontmatter, body, frontmatterValid, version, path: _path, ...summary2 } = readSkill(root, name2);
+      skills.push(summary2);
+    } catch {
+    }
+  }
+  return skills;
+}
+function readSkill(root, name2) {
+  const { dir, linked } = existing(root, name2);
+  return summarize(name2, dir, linked, fs5.readFileSync(path6.join(dir, SKILL_FILE), "utf8"));
+}
+function writeAtomic(file, text) {
+  const tmp = path6.join(path6.dirname(file), `.tmp-${path6.basename(file)}-${process.pid}-${Date.now()}`);
+  fs5.writeFileSync(tmp, text, "utf8");
+  fs5.renameSync(tmp, file);
+}
+function writeSkill(root, name2, raw, expectedVersion, force = false) {
+  if (typeof raw !== "string") throw refuse(400, "A skill needs its text");
+  const dir = writable(root, name2);
+  const file = path6.join(dir, SKILL_FILE);
+  const current = fs5.readFileSync(file, "utf8");
+  if (!force && expectedVersion && skillVersion(current) !== expectedVersion) {
+    throw refuse(409, `"${name2}" changed on disk since you opened it`);
+  }
+  writeAtomic(file, raw);
+  return readSkill(root, name2);
+}
+function titleFor(name2) {
+  return name2.split("-").filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+}
+function skillTemplate(name2, description) {
+  return [
+    "---",
+    `name: ${name2}`,
+    `description: ${JSON.stringify(description)}`,
+    "---",
+    "",
+    `# ${titleFor(name2)}`,
+    "",
+    "## When to use",
+    "",
+    "- Describe the situations where Claude should reach for this skill.",
+    "",
+    "## Steps",
+    "",
+    "1. First step.",
+    "2. Second step.",
+    ""
+  ].join("\n");
+}
+function createSkill(root, input) {
+  const name2 = typeof input.name === "string" ? input.name.trim() : "";
+  const description = typeof input.description === "string" ? input.description.trim().replace(/\s+/g, " ") : "";
+  const { dir } = locate(root, name2);
+  if (!description) throw refuse(400, "A skill needs a description: it is how Claude decides when to use it");
+  if (description.length > MAX_SKILL_DESCRIPTION) {
+    throw refuse(400, `Keep the description under ${MAX_SKILL_DESCRIPTION} characters`);
+  }
+  if (fs5.existsSync(dir)) throw refuse(409, `A skill named "${name2}" already exists`);
+  fs5.mkdirSync(dir, { recursive: true });
+  const raw = typeof input.raw === "string" && input.raw.trim() ? input.raw : skillTemplate(name2, description);
+  writeAtomic(path6.join(dir, SKILL_FILE), raw);
+  return readSkill(root, name2);
+}
+function deleteSkill(root, name2) {
+  const dir = writable(root, name2);
+  if (MANAGED_SKILLS.includes(name2)) {
+    throw refuse(403, `"${name2}" comes with Ticketrail and cannot be deleted; /ticketrail-work depends on it`);
+  }
+  fs5.rmSync(dir, { recursive: true, force: true });
+  return { removed: name2 };
+}
+function deleteSkills(root, names) {
+  if (!Array.isArray(names) || !names.length) throw refuse(400, "Pick at least one skill to delete");
+  const removed = [];
+  const failed = [];
+  for (const name2 of new Set(names.map(String))) {
+    try {
+      deleteSkill(root, name2);
+      removed.push(name2);
+    } catch (err) {
+      failed.push({ name: name2, reason: err.message });
+    }
+  }
+  return { removed, failed };
+}
+
+// src/core/context-rules.ts
+var PROJECT_SCOPE = "project";
+var CLAUDE_MD = "CLAUDE.md";
+var CONTEXT_MODES = ["always", "on-demand", "off"];
+var MAX_CONTEXT_NAME = 80;
+var MAX_CONTEXT_BYTES = 256 * 1024;
+var NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*\.md$/u;
+function isContextName(value) {
+  return typeof value === "string" && value.length <= MAX_CONTEXT_NAME && NAME.test(value);
+}
+function contextNameFrom(typed) {
+  const name2 = typed.trim().normalize("NFC");
+  return !name2 || /\.md$/i.test(name2) ? name2.replace(/\.md$/i, ".md") : `${name2}.md`;
+}
+function sameName(a, b) {
+  return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+}
+function isContextMode(value) {
+  return typeof value === "string" && CONTEXT_MODES.includes(value);
+}
+function estimateTokens(text) {
+  return Math.ceil(text.length / 4);
+}
+function countLines(text) {
+  return text ? text.replace(/\n$/, "").split("\n").length : 0;
+}
+function aboutText(text) {
+  const lines = text.split("\n").map((l) => l.trim());
+  const line2 = lines.find((l) => /^#{1,6}\s+\S/.test(l)) ?? lines.find(Boolean) ?? "";
+  return line2.replace(/^#{1,6}\s+/, "").slice(0, 120);
+}
+var HINT = /^ {0,3}<!--\s*Hint:/i;
+function textForClaude(text, builtIn = false) {
+  return strip(text, !builtIn);
+}
+function strip(text, dropEmpty) {
+  if (!/<!--\s*Hint:/i.test(text)) return text;
+  const source = text.split("\n");
+  const lines = [];
+  let heading;
+  let fence = "";
+  let found = false;
+  for (let i = 0; i < source.length; i++) {
+    const line2 = source[i];
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line2);
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = "";
+    } else if (mark) {
+      fence = mark[1];
+    } else if (HINT.test(line2)) {
+      const end = source.findIndex((l, at) => at >= i && l.includes("-->"));
+      if (end >= 0) {
+        found = true;
+        if (heading) heading.hinted = true;
+        const rest = source[end].slice(source[end].indexOf("-->") + 3);
+        if (rest.trim()) lines.push({ text: rest.trimStart(), level: 0, hinted: false });
+        i = end;
+        continue;
+      }
+    }
+    const level = fence || mark ? 0 : /^ {0,3}(#{1,6})(?:\s|$)/.exec(line2)?.[1].length ?? 0;
+    const entry = { text: line2, level, hinted: false };
+    if (level) heading = entry;
+    lines.push(entry);
+  }
+  if (!found) return text;
+  if (!dropEmpty) return lines.map((l) => l.text).join("\n");
+  const kept = [];
+  for (const line2 of lines.reverse()) {
+    if (line2.level && line2.hinted) {
+      const next = kept.findLast((l) => l.text.trim());
+      if (!next || next.level && next.level <= line2.level) {
+        while (kept.length && !kept[kept.length - 1].text.trim()) kept.pop();
+        continue;
+      }
+    }
+    kept.push(line2);
+  }
+  const result = kept.reverse().map((l) => l.text).join("\n");
+  return result.trim() ? result : "";
+}
+
+// src/core/context.ts
+var CONTEXT_TEXT_LIMIT = 12e3;
+var FOLDER_ID = /^d_[a-z0-9]+$/;
+function placeOf(store, scope) {
+  const base = store.paths.data;
+  if (scope === PROJECT_SCOPE) return { scope, dir: path7.join(store.paths.context, "project"), base };
+  if (!FOLDER_ID.test(scope) || !store.folders().some((f) => f.id === scope)) throw refuse(404, `No folder with id "${scope}"`);
+  return { scope, dir: path7.join(store.paths.context, "folders", scope), base };
+}
+var lstat = (file) => fs6.lstatSync(file, { throwIfNoEntry: false });
+function linkedBelow(base, file) {
+  let at = base;
+  for (const part of path7.relative(base, file).split(path7.sep)) {
+    at = path7.join(at, part);
+    if (lstat(at)?.isSymbolicLink()) return true;
+  }
+  return false;
+}
+function claudeMdFile(root) {
+  const top = path7.join(root, CLAUDE_MD);
+  const inner = path7.join(root, ".claude", CLAUDE_MD);
+  return !lstat(top) && lstat(inner) ? inner : top;
+}
+function locate2(store, scope, name2) {
+  const place = placeOf(store, scope);
+  if (!isContextName(name2)) {
+    throw refuse(400, `"${String(name2).slice(0, 100)}" is not a usable file name: letters, digits, spaces, ".", "_" and "-", ending in .md`);
+  }
+  if (scope === PROJECT_SCOPE && sameName(name2, CLAUDE_MD)) {
+    const file2 = claudeMdFile(store.root);
+    return { scope, name: CLAUDE_MD, file: file2, builtIn: true, linked: linkedBelow(store.root, file2), exists: Boolean(lstat(file2)) };
+  }
+  const actual = entries(place.dir).find((e) => sameName(e, name2));
+  const file = path7.join(place.dir, actual ?? name2);
+  return { scope, name: actual ?? name2, file, builtIn: false, linked: linkedBelow(place.base, file), exists: Boolean(actual) };
+}
+function entries(dir) {
+  try {
+    return fs6.readdirSync(dir).filter(isContextName);
+  } catch {
+    return [];
+  }
+}
+function existing2(store, scope, name2) {
+  const found = locate2(store, scope, name2);
+  if (!found.exists) throw refuse(404, `No context file "${found.name}"`);
+  return found;
+}
+function writable2(store, scope, name2) {
+  const found = existing2(store, scope, name2);
+  if (found.linked) throw refuse(403, `"${found.name}" is reached through a symlink; edit it where it lives`);
+  return found;
+}
+function readText(store, found) {
+  if (found.linked) {
+    let real = "";
+    try {
+      real = path7.relative(fs6.realpathSync(store.root), fs6.realpathSync(found.file));
+    } catch {
+    }
+    if (!real || real.startsWith("..") || path7.isAbsolute(real) || !real.endsWith(".md")) {
+      throw refuse(403, `"${found.name}" is a symlink that leads out of the project's Markdown files`);
+    }
+  }
+  const stat = fs6.statSync(found.file);
+  if (!stat.isFile()) throw refuse(404, `"${found.name}" is not a file`);
+  if (stat.size > MAX_CONTEXT_BYTES) throw refuse(413, `"${found.name}" is too large to be a context file`);
+  return fs6.readFileSync(found.file, "utf8");
+}
+function readModes(store) {
+  try {
+    const modes = JSON.parse(fs6.readFileSync(store.paths.contextSettings, "utf8"))?.modes;
+    if (!modes || typeof modes !== "object") return {};
+    return Object.fromEntries(Object.entries(modes).filter((e) => isContextMode(e[1])));
+  } catch {
+    return {};
+  }
+}
+var keyOf = (scope, name2) => `${scope}/${name2}`;
+function saveModes(store, change2) {
+  const modes = readModes(store);
+  const before = JSON.stringify(modes);
+  change2(modes);
+  for (const [key, mode] of Object.entries(modes)) if (mode === "always") delete modes[key];
+  if (JSON.stringify(modes) === before) return;
+  if (linkedBelow(store.paths.data, store.paths.contextSettings)) throw refuse(403, "The context directory is a symlink.");
+  fs6.mkdirSync(store.paths.context, { recursive: true });
+  writeAtomic(store.paths.contextSettings, `${JSON.stringify({ version: 1, modes }, null, 2)}
+`);
+}
+function load(store, found, modes = readModes(store)) {
+  const raw = readText(store, found);
+  return {
+    scope: found.scope,
+    name: found.name,
+    path: path7.relative(store.root, found.file).split(path7.sep).join("/"),
+    mode: found.builtIn ? "always" : modes[keyOf(found.scope, found.name)] ?? "always",
+    builtIn: found.builtIn,
+    readonly: found.linked,
+    about: aboutText(raw),
+    tokens: estimateTokens(textForClaude(raw, found.builtIn)),
+    lines: countLines(raw),
+    updatedAt: fs6.statSync(found.file).mtime.toISOString(),
+    raw,
+    version: skillVersion(raw)
+  };
+}
+function docsOf(store, scope) {
+  const names = entries(placeOf(store, scope).dir).filter((n) => scope !== PROJECT_SCOPE || !sameName(n, CLAUDE_MD));
+  names.sort((a, b) => Number(sameName(b, CLAUDE_MD)) - Number(sameName(a, CLAUDE_MD)) || a.localeCompare(b));
+  if (scope === PROJECT_SCOPE) names.unshift(CLAUDE_MD);
+  const modes = readModes(store);
+  const docs = [];
+  for (const name2 of names) {
+    try {
+      docs.push(load(store, existing2(store, scope, name2), modes));
+    } catch {
+    }
+  }
+  return docs;
+}
+var summary = ({ raw: _raw, version: _version, ...rest }) => rest;
+function listContext(store) {
+  return {
+    project: docsOf(store, PROJECT_SCOPE).map(summary),
+    folders: Object.fromEntries(
+      store.folders().filter((f) => FOLDER_ID.test(f.id)).map((f) => [f.id, docsOf(store, f.id).map(summary)])
+    )
+  };
+}
+function readContext(store, scope, name2) {
+  return load(store, existing2(store, scope, name2));
+}
+function checkText(raw) {
+  if (typeof raw !== "string") throw refuse(400, "A context file needs its text");
+  if (Buffer.byteLength(raw) > MAX_CONTEXT_BYTES) throw refuse(413, `A context file holds at most ${MAX_CONTEXT_BYTES / 1024} KB`);
+  return raw;
+}
+var locked = (store, fn) => withLock(store.paths.boardLock, fn);
+function createContext(store, scope, input) {
+  const raw = checkText(input.raw ?? "");
+  return locked(store, () => {
+    const found = locate2(store, scope, typeof input.name === "string" ? contextNameFrom(input.name) : input.name);
+    if (found.exists) throw refuse(409, `There is already a file called "${found.name}" here`);
+    if (found.linked) throw refuse(403, "This place is reached through a symlink; nothing is written there");
+    fs6.mkdirSync(path7.dirname(found.file), { recursive: true });
+    fs6.writeFileSync(found.file, raw, { encoding: "utf8", flag: "wx" });
+    if (!found.builtIn) saveModes(store, (modes) => delete modes[keyOf(scope, found.name)]);
+    return load(store, found);
+  });
+}
+function writeContext(store, scope, name2, raw, expectedVersion, force = false) {
+  const text = checkText(raw);
+  return locked(store, () => {
+    const found = writable2(store, scope, name2);
+    if (!force && skillVersion(readText(store, found)) !== expectedVersion) {
+      throw refuse(409, `"${found.name}" changed on disk since you opened it`);
+    }
+    writeAtomic(found.file, text);
+    return load(store, found);
+  });
+}
+function changeContext(store, scope, name2, changes) {
+  if (changes.mode !== void 0 && !isContextMode(changes.mode)) throw refuse(400, `Unknown mode "${changes.mode}"`);
+  return locked(store, () => {
+    let found = existing2(store, scope, name2);
+    if (found.builtIn) throw refuse(409, `Claude Code always loads the project's ${CLAUDE_MD}, under that name only`);
+    if (changes.name !== void 0) {
+      found = writable2(store, scope, name2);
+      const target = locate2(store, scope, typeof changes.name === "string" ? contextNameFrom(changes.name) : changes.name);
+      if (target.builtIn) throw refuse(409, `Create the project's ${CLAUDE_MD} as a new file instead`);
+      if (target.exists && target.file !== found.file) throw refuse(409, `There is already a file called "${target.name}" here`);
+      const to = contextNameFrom(changes.name);
+      const file = path7.join(path7.dirname(found.file), to);
+      if (to !== found.name) {
+        fs6.renameSync(found.file, file);
+        const from2 = found.name;
+        saveModes(store, (modes) => {
+          const mode = modes[keyOf(scope, from2)];
+          delete modes[keyOf(scope, from2)];
+          delete modes[keyOf(scope, to)];
+          if (mode) modes[keyOf(scope, to)] = mode;
+        });
+        found = { ...found, name: to, file };
+      }
+    }
+    if (changes.mode !== void 0) saveModes(store, (modes) => modes[keyOf(scope, found.name)] = changes.mode);
+    return load(store, found);
+  });
+}
+function deleteContext(store, scope, name2) {
+  return locked(store, () => {
+    const found = writable2(store, scope, name2);
+    fs6.rmSync(found.file);
+    if (!found.builtIn) saveModes(store, (modes) => delete modes[keyOf(scope, found.name)]);
+    return { removed: found.name };
+  });
+}
+function countFolderContext(store, folderId) {
+  return FOLDER_ID.test(folderId) ? entries(path7.join(store.paths.context, "folders", folderId)).length : 0;
+}
+function removeFolderContext(store, folderId) {
+  if (!FOLDER_ID.test(folderId)) return;
+  const dir = path7.join(store.paths.context, "folders", folderId);
+  if (linkedBelow(store.paths.data, dir)) return;
+  fs6.rmSync(dir, { recursive: true, force: true });
+  saveModes(store, (modes) => {
+    for (const key of Object.keys(modes)) if (key.startsWith(`${folderId}/`)) delete modes[key];
+  });
+}
+function contextOf(store, task) {
+  const active = (scope) => docsOf(store, scope).filter((d) => !d.builtIn && d.mode !== "off").map((d) => {
+    const raw = textForClaude(d.raw);
+    return { ...d, raw, version: skillVersion(raw) };
+  }).filter((d) => d.raw.trim());
+  const folders = store.folders();
+  const id = effectiveFolder(task, folders);
+  return {
+    project: active(PROJECT_SCOPE),
+    folder: id && FOLDER_ID.test(id) ? { id, name: folders.find((f) => f.id === id).name, files: active(id) } : null
+  };
+}
+var SEEN_DAYS = 30;
+function seenFile(store, session) {
+  return session && /^[\w-]{1,100}$/.test(session) ? path7.join(store.paths.runtime, "context-seen", `${session}.json`) : null;
+}
+function readSeen(file) {
+  try {
+    const seen = file && JSON.parse(fs6.readFileSync(file, "utf8"));
+    return seen && typeof seen === "object" ? seen : null;
+  } catch {
+    return null;
+  }
+}
+function saveSeen(file, seen) {
+  if (!file) return;
+  try {
+    const dir = path7.dirname(file);
+    fs6.mkdirSync(dir, { recursive: true });
+    writeAtomic(file, JSON.stringify(seen));
+    const old = Date.now() - SEEN_DAYS * 864e5;
+    for (const entry of fs6.readdirSync(dir)) {
+      if (fs6.statSync(path7.join(dir, entry)).mtimeMs < old) fs6.rmSync(path7.join(dir, entry), { force: true });
+    }
+  } catch {
+  }
+}
+function deliverContext(store, task, options = {}) {
+  const { project, folder } = contextOf(store, task);
+  const file = seenFile(store, options.session);
+  const before = readSeen(file);
+  const seen = { ...before };
+  const scopes = [PROJECT_SCOPE, ...folder ? [folder.id] : []];
+  let room = CONTEXT_TEXT_LIMIT;
+  const hand = (doc) => {
+    const key = keyOf(doc.scope, doc.name);
+    const at = { name: doc.name, path: path7.join(store.root, doc.path) };
+    if (doc.mode === "on-demand") {
+      delete seen[key];
+      return { ...at, status: "on-demand", about: doc.about };
+    }
+    if (options.pointers) return { ...at, status: "read" };
+    if (before?.[key] === doc.version) return { ...at, status: "unchanged" };
+    seen[key] = doc.version;
+    if (doc.raw.length > room) return { ...at, status: "read" };
+    room -= doc.raw.length;
+    return { ...at, status: "text", text: doc.raw };
+  };
+  const handed = { project: project.map(hand), folder: folder?.files.map(hand) ?? [] };
+  const current = new Set([...project, ...folder?.files ?? []].map((d) => keyOf(d.scope, d.name)));
+  const gone = Object.keys(before ?? {}).filter((k) => scopes.some((s) => k.startsWith(`${s}/`)) && !current.has(k) && k !== CLAUDE_KEY);
+  for (const key of gone) delete seen[key];
+  const elsewhere = Object.keys(before ?? {}).some((k) => !scopes.some((s) => k.startsWith(`${s}/`)));
+  let claudeMd;
+  if (!options.worktree) {
+    let version = "none";
+    let where = path7.join(store.root, CLAUDE_MD);
+    try {
+      const doc = readContext(store, PROJECT_SCOPE, CLAUDE_MD);
+      version = doc.version;
+      where = path7.join(store.root, doc.path);
+    } catch {
+    }
+    const known = before?.[CLAUDE_KEY];
+    if (known && known !== version) {
+      claudeMd = {
+        path: where,
+        note: version === "none" ? "The project's CLAUDE.md was removed since your last card. What it said no longer applies." : "The project's CLAUDE.md changed since your last card. Read it again; the new version replaces the one you know."
+      };
+    }
+    seen[CLAUDE_KEY] = version;
+  }
+  saveSeen(file, seen);
+  const files = [...handed.project, ...handed.folder];
+  if (!files.length && !gone.length && !elsewhere && !claudeMd) return null;
+  const has = (status) => files.some((f) => f.status === status);
+  const note = [
+    ...files.length ? ["Standing context the user wrote for this project and for this card's folder. Follow it like a CLAUDE.md."] : [],
+    ...options.pointers && has("read") ? ["It is for the agent that works this card: pass it on, do not read it yourself."] : [],
+    ...!options.pointers && has("read") ? ['Files marked "read" did not fit here: read each path before you start.'] : [],
+    ...has("on-demand") ? ['Files marked "on-demand" are optional: read one when what it is about matters for the card.'] : [],
+    ...has("unchanged") ? [`Files marked "unchanged" came with an earlier card and still apply. If you no longer have their text, run: ticketrail context ${task.id}`] : [],
+    ...gone.length ? ["What is listed under noLongerValid was removed or switched off: ignore what it said."] : [],
+    ...elsewhere ? ["Context you got with cards of other folders does not apply to this card. Only what is listed here does."] : []
+  ].join(" ");
+  return {
+    note,
+    ...handed.project.length ? { project: handed.project } : {},
+    ...folder && handed.folder.length ? { folder: { name: folder.name, files: handed.folder } } : {},
+    ...gone.length ? { noLongerValid: gone.map((k) => k.slice(k.indexOf("/") + 1)) } : {},
+    ...claudeMd ? { claudeMd } : {}
+  };
+}
+var CLAUDE_KEY = keyOf(PROJECT_SCOPE, CLAUDE_MD);
+function contextText(store, task, limit = Infinity) {
+  const { project, folder } = contextOf(store, task);
+  let room = limit;
+  const show = (doc) => {
+    const where = path7.join(store.root, doc.path);
+    if (doc.mode === "on-demand") return `### ${doc.name}
+Optional, about "${doc.about}". Read it when it matters: ${where}`;
+    if (doc.raw.length > room) return `### ${doc.name}
+Too long to show here. Read it: ${where}`;
+    room -= doc.raw.length;
+    return `### ${doc.name}
+${doc.raw.trim()}`;
+  };
+  return [
+    ...project.length ? [`## Context for the whole project
+
+${project.map(show).join("\n\n")}`] : [],
+    ...folder?.files.length ? [`## Context for the folder ${folder.name}
+
+${folder.files.map(show).join("\n\n")}`] : []
+  ].join("\n\n");
+}
+
 // src/core/store.ts
 var DEFAULT_CONFIG = {
   version: 1,
@@ -1174,14 +1773,14 @@ function requireAgentName(name2) {
   return name2;
 }
 function writeJsonAtomic(file, data) {
-  const dir = path6.dirname(file);
-  const tmp = path6.join(dir, `.tmp-${path6.basename(file)}-${process.pid}-${Date.now()}`);
-  fs5.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-  fs5.renameSync(tmp, file);
+  const dir = path8.dirname(file);
+  const tmp = path8.join(dir, `.tmp-${path8.basename(file)}-${process.pid}-${Date.now()}`);
+  fs7.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+  fs7.renameSync(tmp, file);
 }
 function sizeOf(file) {
   try {
-    return fs5.statSync(file).size;
+    return fs7.statSync(file).size;
   } catch {
     return null;
   }
@@ -1189,7 +1788,7 @@ function sizeOf(file) {
 var MAX_SAVED_ENTRIES = 2e3;
 function readJson(file) {
   try {
-    return JSON.parse(fs5.readFileSync(file, "utf8"));
+    return JSON.parse(fs7.readFileSync(file, "utf8"));
   } catch {
     return null;
   }
@@ -1252,7 +1851,7 @@ var Store = class _Store {
         entries: kept.entries
       };
       const file = this.sessionFile(task.id, session.run);
-      fs5.mkdirSync(path6.dirname(file), { recursive: true });
+      fs7.mkdirSync(path8.dirname(file), { recursive: true });
       writeJsonAtomic(file, saved);
       session.saved = true;
     } catch {
@@ -1261,7 +1860,7 @@ var Store = class _Store {
   /** Where a run's saved session lives. */
   sessionFile(taskId, run3) {
     if (!RUN_ID.test(run3) || !/^[A-Za-z0-9_-]+$/.test(taskId)) throw refuse(400, `"${run3}" is not a run id`);
-    return path6.join(this.paths.sessions, taskId, `${run3}.json`);
+    return path8.join(this.paths.sessions, taskId, `${run3}.json`);
   }
   /** A run's saved session, or null when it was never saved or has been removed. */
   savedSession(taskId, run3) {
@@ -1283,7 +1882,7 @@ var Store = class _Store {
       t.sessionHistory = [];
       t.activity.push({ at: now(), kind: "info", text: "Session cleared." });
     });
-    fs5.rmSync(path6.join(this.paths.sessions, task.id), { recursive: true, force: true });
+    fs7.rmSync(path8.join(this.paths.sessions, task.id), { recursive: true, force: true });
     return task;
   }
   /**
@@ -1304,7 +1903,7 @@ var Store = class _Store {
       };
       const history = [...task.sessionHistory.filter((h) => h.run !== session.run), past];
       for (const dropped of history.slice(0, Math.max(0, history.length - MAX_SESSION_HISTORY))) {
-        fs5.rmSync(this.sessionFile(task.id, dropped.run), { force: true });
+        fs7.rmSync(this.sessionFile(task.id, dropped.run), { force: true });
       }
       task.sessionHistory = history.slice(-MAX_SESSION_HISTORY);
     }
@@ -1317,11 +1916,11 @@ var Store = class _Store {
   // ---------------------------------------------------------------- setup
   static init(root, overrides = {}) {
     const store = new _Store(root);
-    fs5.mkdirSync(store.paths.tasks, { recursive: true });
-    fs5.mkdirSync(store.paths.files, { recursive: true });
-    fs5.mkdirSync(store.paths.locks, { recursive: true });
-    fs5.mkdirSync(store.paths.runtime, { recursive: true });
-    if (!fs5.existsSync(store.paths.config)) {
+    fs7.mkdirSync(store.paths.tasks, { recursive: true });
+    fs7.mkdirSync(store.paths.files, { recursive: true });
+    fs7.mkdirSync(store.paths.locks, { recursive: true });
+    fs7.mkdirSync(store.paths.runtime, { recursive: true });
+    if (!fs7.existsSync(store.paths.config)) {
       writeJsonAtomic(store.paths.config, { ...DEFAULT_CONFIG, ...overrides });
     } else if (Object.keys(overrides).length) {
       store.saveConfig({ ...store.config(), ...overrides });
@@ -1337,11 +1936,11 @@ var Store = class _Store {
     const configured = this.config().title.trim();
     if (configured && configured !== DEFAULT_CONFIG.title) return configured;
     try {
-      const pkg = JSON.parse(fs5.readFileSync(path6.join(this.root, "package.json"), "utf8"));
+      const pkg = JSON.parse(fs7.readFileSync(path8.join(this.root, "package.json"), "utf8"));
       if (typeof pkg?.name === "string" && pkg.name.trim()) return pkg.name.trim();
     } catch {
     }
-    return path6.basename(this.root);
+    return path8.basename(this.root);
   }
   config() {
     const stored = readJson(this.paths.config) ?? {};
@@ -1373,20 +1972,20 @@ var Store = class _Store {
   }
   // ---------------------------------------------------------------- reads
   taskFile(id) {
-    return path6.join(this.paths.tasks, `${id}.json`);
+    return path8.join(this.paths.tasks, `${id}.json`);
   }
   /** All tasks, board order: column order first, then the fractional key. */
   list(options = {}) {
     let names;
     try {
-      names = fs5.readdirSync(this.paths.tasks);
+      names = fs7.readdirSync(this.paths.tasks);
     } catch {
       return [];
     }
     const tasks = [];
     for (const name2 of names) {
       if (!name2.endsWith(".json") || name2.startsWith(".")) continue;
-      const raw = readJson(path6.join(this.paths.tasks, name2));
+      const raw = readJson(path8.join(this.paths.tasks, name2));
       if (!raw) continue;
       const task = normalizeTask(raw, name2.slice(0, -5));
       if (task.archived && !options.includeArchived) continue;
@@ -1456,12 +2055,12 @@ var Store = class _Store {
     return withLock(this.paths.boardLock, () => {
       const folder = input.folder ? this.requireFolder(input.folder).id : null;
       const column = input.column ?? "backlog";
-      const existing3 = this.list({ includeArchived: true });
-      const keys = existing3.filter((t) => t.column === column).map((t) => t.order);
-      const number = existing3.reduce((max, t) => Math.max(max, t.number), 0) + 1;
+      const existing4 = this.list({ includeArchived: true });
+      const keys = existing4.filter((t) => t.column === column).map((t) => t.order);
+      const number = existing4.reduce((max, t) => Math.max(max, t.number), 0) + 1;
       const timestamp = now();
       const id = makeId();
-      const known = new Set(existing3.map((t) => t.id));
+      const known = new Set(existing4.map((t) => t.id));
       const task = {
         id,
         number,
@@ -1507,13 +2106,13 @@ var Store = class _Store {
   patch(id, changes) {
     return this.update(id, (task) => {
       if (task.column === "in-progress") {
-        const locked = ["type", "agent", "worker"].filter(
+        const locked2 = ["type", "agent", "worker"].filter(
           (key) => changes[key] !== void 0 && changes[key] !== task[key]
         );
-        if (locked.length) {
+        if (locked2.length) {
           throw refuse(
             409,
-            `Claude is working on this card, so its ${locked.join(", ")} cannot change now. Leave a chat message or add a file instead; Claude reads them at its next check-in.`
+            `Claude is working on this card, so its ${locked2.join(", ")} cannot change now. Leave a chat message or add a file instead; Claude reads them at its next check-in.`
           );
         }
       }
@@ -1703,7 +2302,7 @@ var Store = class _Store {
     });
   }
   /**
-   * Remove a folder. Its cards are kept and become unfiled, in the same lock
+   * Remove a folder and its context files. Its cards are kept and become unfiled, in the same lock
    * (withLock is not reentrant, so the cards are saved directly).
    */
   deleteFolder(id) {
@@ -1719,6 +2318,7 @@ var Store = class _Store {
       }
       const rest = folders.filter((f) => f.id !== id);
       this.saveFolders(rest);
+      removeFolderContext(this, id);
       return rest;
     });
   }
@@ -1761,9 +2361,9 @@ var Store = class _Store {
         this.save(other);
         unlinked.push(other.number);
       }
-      for (const attachment of task.attachments) fs5.rmSync(this.filePath(attachment), { force: true });
-      fs5.rmSync(path6.join(this.paths.sessions, task.id), { recursive: true, force: true });
-      fs5.rmSync(this.taskFile(task.id), { force: true });
+      for (const attachment of task.attachments) fs7.rmSync(this.filePath(attachment), { force: true });
+      fs7.rmSync(path8.join(this.paths.sessions, task.id), { recursive: true, force: true });
+      fs7.rmSync(this.taskFile(task.id), { force: true });
       return { deleted: { id: task.id, number: task.number, title: task.title }, unlinked };
     });
     return result;
@@ -2148,7 +2748,7 @@ ${reason}`, "claude", true);
   }
   // ------------------------------------------------------------ attachments
   filePath(attachment) {
-    return path6.join(this.paths.files, typeof attachment === "string" ? attachment : attachment.id);
+    return path8.join(this.paths.files, typeof attachment === "string" ? attachment : attachment.id);
   }
   /**
    * Record a file that has already been written into .ticketrail/files/.
@@ -2173,8 +2773,8 @@ ${reason}`, "claude", true);
   attach(taskId, input) {
     if (!this.get(taskId)) throw new Error(`No task with id "${taskId}"`);
     const id = this.newAttachmentId(input.name, input.mime);
-    fs5.mkdirSync(this.paths.files, { recursive: true });
-    fs5.writeFileSync(path6.join(this.paths.files, id), input.data);
+    fs7.mkdirSync(this.paths.files, { recursive: true });
+    fs7.writeFileSync(path8.join(this.paths.files, id), input.data);
     return this.finishAttachment(taskId, {
       id,
       name: displayName(input.name, id),
@@ -2193,7 +2793,7 @@ ${reason}`, "claude", true);
       return { task: this.record(taskId, attachment), attachment };
     } catch (err) {
       try {
-        fs5.rmSync(this.filePath(attachment), { force: true });
+        fs7.rmSync(this.filePath(attachment), { force: true });
       } catch {
       }
       throw err;
@@ -2207,7 +2807,7 @@ ${reason}`, "claude", true);
       t.activity.push({ at: now(), kind: "file", text: `Removed ${found.name}` });
     });
     try {
-      fs5.rmSync(path6.join(this.paths.files, attachmentId), { force: true });
+      fs7.rmSync(path8.join(this.paths.files, attachmentId), { force: true });
     } catch {
     }
     return task;
@@ -2281,19 +2881,19 @@ function flagNumber(args, name2, fallback) {
 }
 
 // src/core/board-init.ts
-import fs8 from "fs";
-import path9 from "path";
+import fs10 from "fs";
+import path11 from "path";
 import { fileURLToPath } from "url";
 
 // src/core/registry.ts
-import crypto from "crypto";
-import fs7 from "fs";
+import crypto2 from "crypto";
+import fs9 from "fs";
 import os2 from "os";
-import path8 from "path";
+import path10 from "path";
 
 // src/core/presence.ts
-import fs6 from "fs";
-import path7 from "path";
+import fs8 from "fs";
+import path9 from "path";
 var HEARTBEAT_MS = 15e3;
 var STALE_MS2 = 45e3;
 var LAST_SEEN = "last-seen";
@@ -2307,16 +2907,16 @@ function alive2(pid) {
 }
 function startHeartbeat(store, who = {}) {
   const dir = store.paths.workers;
-  const file = path7.join(dir, `${process.pid}.json`);
+  const file = path9.join(dir, `${process.pid}.json`);
   const startedAt = (/* @__PURE__ */ new Date()).toISOString();
   const name2 = who.name || null;
   const filter = who.filter || null;
   const folder = who.folder || null;
   const beat = () => {
     try {
-      fs6.mkdirSync(dir, { recursive: true });
+      fs8.mkdirSync(dir, { recursive: true });
       const seenAt = (/* @__PURE__ */ new Date()).toISOString();
-      fs6.writeFileSync(file, JSON.stringify({ pid: process.pid, name: name2, filter, folder, startedAt, seenAt, state: "waiting" }));
+      fs8.writeFileSync(file, JSON.stringify({ pid: process.pid, name: name2, filter, folder, startedAt, seenAt, state: "waiting" }));
     } catch {
     }
   };
@@ -2330,7 +2930,7 @@ function startHeartbeat(store, who = {}) {
     clearInterval(timer);
     process.off("exit", stop);
     for (const signal of SIGNALS) process.off(signal, onSignal);
-    fs6.rmSync(file, { force: true });
+    fs8.rmSync(file, { force: true });
   };
   const onSignal = (signal) => {
     stop();
@@ -2343,34 +2943,34 @@ function startHeartbeat(store, who = {}) {
 var SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 function touchWorker(store) {
   try {
-    fs6.mkdirSync(store.paths.workers, { recursive: true });
-    fs6.writeFileSync(path7.join(store.paths.workers, LAST_SEEN), (/* @__PURE__ */ new Date()).toISOString());
+    fs8.mkdirSync(store.paths.workers, { recursive: true });
+    fs8.writeFileSync(path9.join(store.paths.workers, LAST_SEEN), (/* @__PURE__ */ new Date()).toISOString());
   } catch {
   }
 }
 function workerPresence(store, now2 = Date.now()) {
   const dir = store.paths.workers;
-  let entries;
+  let entries2;
   try {
-    entries = fs6.readdirSync(dir);
+    entries2 = fs8.readdirSync(dir);
   } catch {
     return { waiting: 0, lastSeen: null, workers: [] };
   }
   const workers = [];
   let latest = 0;
-  for (const name2 of entries) {
-    const file = path7.join(dir, name2);
+  for (const name2 of entries2) {
+    const file = path9.join(dir, name2);
     try {
       if (name2 === LAST_SEEN) {
-        const at2 = Date.parse(fs6.readFileSync(file, "utf8").trim());
+        const at2 = Date.parse(fs8.readFileSync(file, "utf8").trim());
         if (Number.isFinite(at2)) latest = Math.max(latest, at2);
         continue;
       }
       if (!name2.endsWith(".json")) continue;
-      const beat = JSON.parse(fs6.readFileSync(file, "utf8"));
+      const beat = JSON.parse(fs8.readFileSync(file, "utf8"));
       const at = Date.parse(beat.seenAt);
       if (!Number.isFinite(at) || now2 - at > STALE_MS2 || !alive2(beat.pid)) {
-        fs6.rmSync(file, { force: true });
+        fs8.rmSync(file, { force: true });
         continue;
       }
       workers.push({
@@ -2390,27 +2990,27 @@ function workerPresence(store, now2 = Date.now()) {
 
 // src/core/registry.ts
 function registryHome() {
-  return envVar("HOME") ?? path8.join(os2.homedir(), ".ticketrail");
+  return envVar("HOME") ?? path10.join(os2.homedir(), ".ticketrail");
 }
 function registryFile() {
-  const file = path8.join(registryHome(), "projects.json");
-  const legacy = path8.join(os2.homedir(), ".promptkanban", "projects.json");
-  if (!envVar("HOME") && !fs7.existsSync(file) && fs7.existsSync(legacy)) {
-    fs7.mkdirSync(path8.dirname(file), { recursive: true });
-    fs7.copyFileSync(legacy, file);
+  const file = path10.join(registryHome(), "projects.json");
+  const legacy = path10.join(os2.homedir(), ".promptkanban", "projects.json");
+  if (!envVar("HOME") && !fs9.existsSync(file) && fs9.existsSync(legacy)) {
+    fs9.mkdirSync(path10.dirname(file), { recursive: true });
+    fs9.copyFileSync(legacy, file);
   }
   return file;
 }
 function canonical(root) {
-  const absolute = path8.resolve(root);
+  const absolute = path10.resolve(root);
   try {
-    return fs7.realpathSync(absolute);
+    return fs9.realpathSync(absolute);
   } catch {
     return absolute;
   }
 }
 function projectId(root) {
-  return crypto.createHash("sha256").update(canonical(root)).digest("hex").slice(0, 8);
+  return crypto2.createHash("sha256").update(canonical(root)).digest("hex").slice(0, 8);
 }
 function isBoard(root) {
   return hasBoard(root);
@@ -2422,7 +3022,7 @@ function shortenPath(root) {
 function readRecords() {
   let raw;
   try {
-    raw = JSON.parse(fs7.readFileSync(registryFile(), "utf8"));
+    raw = JSON.parse(fs9.readFileSync(registryFile(), "utf8"));
   } catch {
     return [];
   }
@@ -2436,7 +3036,7 @@ function readRecords() {
     seen.add(id);
     records.push({
       id,
-      path: path8.resolve(entry.path),
+      path: path10.resolve(entry.path),
       addedAt: typeof entry.addedAt === "string" ? entry.addedAt : (/* @__PURE__ */ new Date()).toISOString()
     });
   }
@@ -2444,28 +3044,28 @@ function readRecords() {
 }
 function writeRecords(records) {
   const home = registryHome();
-  fs7.mkdirSync(home, { recursive: true });
+  fs9.mkdirSync(home, { recursive: true });
   const file = registryFile();
-  const tmp = path8.join(home, `.tmp-projects-${process.pid}-${Date.now()}.json`);
-  fs7.writeFileSync(tmp, JSON.stringify({ projects: records }, null, 2) + "\n", "utf8");
-  fs7.renameSync(tmp, file);
+  const tmp = path10.join(home, `.tmp-projects-${process.pid}-${Date.now()}.json`);
+  fs9.writeFileSync(tmp, JSON.stringify({ projects: records }, null, 2) + "\n", "utf8");
+  fs9.renameSync(tmp, file);
 }
 function lockPath() {
-  return path8.join(registryHome(), ".registry.lock");
+  return path10.join(registryHome(), ".registry.lock");
 }
 function listProjects() {
-  return readRecords().sort((a, b) => path8.basename(a.path).localeCompare(path8.basename(b.path)));
+  return readRecords().sort((a, b) => path10.basename(a.path).localeCompare(path10.basename(b.path)));
 }
 function findProject(idOrPath) {
   const records = readRecords();
   return records.find((r) => r.id === idOrPath) ?? records.find((r) => r.id === projectId(idOrPath)) ?? null;
 }
 function addProject(root) {
-  const resolved = path8.resolve(root);
+  const resolved = path10.resolve(root);
   return withLock(lockPath(), () => {
     const records = readRecords();
-    const existing3 = records.find((r) => r.id === projectId(resolved));
-    if (existing3) return existing3;
+    const existing4 = records.find((r) => r.id === projectId(resolved));
+    if (existing4) return existing4;
     const record = {
       id: projectId(resolved),
       path: resolved,
@@ -2492,7 +3092,7 @@ function describeProject(record) {
     summary: { queued: 0, inProgress: 0, blocked: 0, done: 0, total: 0 }
   };
   if (!isBoard(record.path)) {
-    return { ...base, name: path8.basename(record.path), missing: true };
+    return { ...base, name: path10.basename(record.path), missing: true };
   }
   const store = new Store(record.path);
   const tasks = store.list();
@@ -2515,7 +3115,7 @@ function describeProjects() {
 }
 
 // src/core/board-init.ts
-var HOOKS_FILE = path9.join(".claude", "settings.local.json");
+var HOOKS_FILE = path11.join(".claude", "settings.local.json");
 var QUESTION_HOOK_TIMEOUT_S = 3600;
 function isOurs(command) {
   return typeof command === "string" && /ticketrail|cli\.js/.test(command) && /\bhook (pre-tool|permission|notify|resume)\b/.test(command);
@@ -2532,11 +3132,11 @@ function hookEntries(cli) {
 }
 function installHooks(root, cli = hookCli()) {
   if (!cli) return "skipped";
-  const file = path9.join(root, HOOKS_FILE);
+  const file = path11.join(root, HOOKS_FILE);
   let settings = {};
   let before = "";
-  if (fs8.existsSync(file)) {
-    before = fs8.readFileSync(file, "utf8");
+  if (fs10.existsSync(file)) {
+    before = fs10.readFileSync(file, "utf8");
     try {
       settings = before.trim() ? JSON.parse(before) : {};
     } catch {
@@ -2545,32 +3145,32 @@ function installHooks(root, cli = hookCli()) {
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) return "skipped";
   }
   const hooks = settings.hooks && typeof settings.hooks === "object" && !Array.isArray(settings.hooks) ? settings.hooks : {};
-  for (const [event, entries] of Object.entries(hookEntries(cli))) {
+  for (const [event, entries2] of Object.entries(hookEntries(cli))) {
     const kept = (Array.isArray(hooks[event]) ? hooks[event] : []).map(
       (group) => Array.isArray(group?.hooks) ? { ...group, hooks: group.hooks.filter((h) => !isOurs(h?.command)) } : group
     ).filter((group) => !Array.isArray(group?.hooks) || group.hooks.length > 0);
-    hooks[event] = [...kept, ...entries];
+    hooks[event] = [...kept, ...entries2];
   }
   settings.hooks = hooks;
   const after = `${JSON.stringify(settings, null, 2)}
 `;
   if (after === before) return "unchanged";
-  fs8.mkdirSync(path9.dirname(file), { recursive: true });
-  fs8.writeFileSync(file, after);
+  fs10.mkdirSync(path11.dirname(file), { recursive: true });
+  fs10.writeFileSync(file, after);
   return "installed";
 }
 function templateRoot() {
-  const here = path9.dirname(fileURLToPath(import.meta.url));
+  const here = path11.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path9.join(here, "..", "templates", "claude"),
+    path11.join(here, "..", "templates", "claude"),
     // dist/cli.js
-    path9.join(here, "..", "..", "templates", "claude"),
+    path11.join(here, "..", "..", "templates", "claude"),
     // src/core/*.ts
-    path9.join(here, "..", "..", "..", "templates", "claude")
+    path11.join(here, "..", "..", "..", "templates", "claude")
     // src/cli/commands/*.ts
   ];
   for (const dir of candidates) {
-    if (fs8.existsSync(path9.join(dir, "skills"))) return path9.resolve(dir);
+    if (fs10.existsSync(path11.join(dir, "skills"))) return path11.resolve(dir);
   }
   return null;
 }
@@ -2579,15 +3179,15 @@ function bundlePath() {
   const candidates = [
     here,
     // running the bundle: this code is dist/cli.js
-    path9.join(path9.dirname(here), "..", "..", "dist", "cli.js")
+    path11.join(path11.dirname(here), "..", "..", "dist", "cli.js")
     // src/core/*.ts in a checkout
   ];
   for (const file of candidates) {
-    if (path9.basename(file) !== "cli.js" || !fs8.existsSync(file)) continue;
+    if (path11.basename(file) !== "cli.js" || !fs10.existsSync(file)) continue;
     try {
-      return fs8.realpathSync(file);
+      return fs10.realpathSync(file);
     } catch {
-      return path9.resolve(file);
+      return path11.resolve(file);
     }
   }
   return null;
@@ -2595,16 +3195,16 @@ function bundlePath() {
 function isInside(file, dir) {
   let real = dir;
   try {
-    real = fs8.realpathSync(dir);
+    real = fs10.realpathSync(dir);
   } catch {
   }
-  const rel = path9.relative(real, file);
-  return Boolean(rel) && !rel.startsWith("..") && !path9.isAbsolute(rel);
+  const rel = path11.relative(real, file);
+  return Boolean(rel) && !rel.startsWith("..") && !path11.isAbsolute(rel);
 }
 function cliCommand(root, bundle = bundlePath()) {
   if (!bundle) return "npx ticketrail";
-  if (!bundle.includes(`${path9.sep}node_modules${path9.sep}`)) return `node ${bundle}`;
-  return root && !isInside(bundle, path9.join(root, "node_modules")) ? "ticketrail" : "npx ticketrail";
+  if (!bundle.includes(`${path11.sep}node_modules${path11.sep}`)) return `node ${bundle}`;
+  return root && !isInside(bundle, path11.join(root, "node_modules")) ? "ticketrail" : "npx ticketrail";
 }
 function hookCli() {
   const bundle = bundlePath();
@@ -2619,46 +3219,46 @@ function ensureHooks(store, start = process.cwd()) {
   const worktree = findWorktree(start);
   const dir = worktree && samePath(worktree.main, store.root) ? worktree.path : store.root;
   try {
-    return installHooks(dir) === "installed" ? path9.join(dir, HOOKS_FILE) : null;
+    return installHooks(dir) === "installed" ? path11.join(dir, HOOKS_FILE) : null;
   } catch {
     return null;
   }
 }
 function samePath(a, b) {
   try {
-    return fs8.realpathSync(a) === fs8.realpathSync(b);
+    return fs10.realpathSync(a) === fs10.realpathSync(b);
   } catch {
-    return path9.resolve(a) === path9.resolve(b);
+    return path11.resolve(a) === path11.resolve(b);
   }
 }
 function copyTree(from2, to, force, written, root) {
-  fs8.mkdirSync(to, { recursive: true });
-  for (const entry of fs8.readdirSync(from2, { withFileTypes: true })) {
-    const src = path9.join(from2, entry.name);
-    const dest = path9.join(to, entry.name);
+  fs10.mkdirSync(to, { recursive: true });
+  for (const entry of fs10.readdirSync(from2, { withFileTypes: true })) {
+    const src = path11.join(from2, entry.name);
+    const dest = path11.join(to, entry.name);
     if (entry.isDirectory()) {
       copyTree(src, dest, force, written, root);
-    } else if (force || !fs8.existsSync(dest)) {
-      const body = fs8.readFileSync(src, "utf8").replaceAll("{{pk}}", cliCommand(root));
-      fs8.writeFileSync(dest, body);
-      written.push(path9.relative(root, dest));
+    } else if (force || !fs10.existsSync(dest)) {
+      const body = fs10.readFileSync(src, "utf8").replaceAll("{{pk}}", cliCommand(root));
+      fs10.writeFileSync(dest, body);
+      written.push(path11.relative(root, dest));
     }
   }
 }
 function patchGitignore(root) {
-  const file = path9.join(root, ".gitignore");
+  const file = path11.join(root, ".gitignore");
   const dir = dataDirName(root);
-  const entries = [`${dir}/.locks/`, `${dir}/.runtime/`, `${dir}/sessions/`];
-  const current = fs8.existsSync(file) ? fs8.readFileSync(file, "utf8") : "";
-  const missing = entries.filter((e) => !current.split(/\r?\n/).includes(e));
+  const entries2 = [`${dir}/.locks/`, `${dir}/.runtime/`, `${dir}/sessions/`];
+  const current = fs10.existsSync(file) ? fs10.readFileSync(file, "utf8") : "";
+  const missing = entries2.filter((e) => !current.split(/\r?\n/).includes(e));
   if (!missing.length) return;
   const block = `${current.trim() ? current.replace(/\s*$/, "\n\n") : ""}# Ticketrail runtime state (the board itself is committed)
 ${missing.join("\n")}
 `;
-  fs8.writeFileSync(file, block);
+  fs10.writeFileSync(file, block);
 }
 function initBoard(root, options = {}) {
-  const resolved = path9.resolve(root);
+  const resolved = path11.resolve(root);
   const force = options.force ?? false;
   const fresh = !hasBoard(resolved);
   const store = Store.init(resolved, { port: options.port ?? DEFAULT_CONFIG.port });
@@ -2667,7 +3267,7 @@ function initBoard(root, options = {}) {
   }
   const written = [];
   const templates = templateRoot();
-  if (templates) copyTree(templates, path9.join(resolved, ".claude"), force, written, resolved);
+  if (templates) copyTree(templates, path11.join(resolved, ".claude"), force, written, resolved);
   const hooks = installHooks(resolved);
   patchGitignore(resolved);
   addProject(resolved);
@@ -2723,9 +3323,9 @@ import { spawn as spawn3 } from "child_process";
 
 // src/server/server.ts
 import http from "http";
-import fs18 from "fs";
+import fs19 from "fs";
 import os6 from "os";
-import path20 from "path";
+import path21 from "path";
 
 // src/server/folder-dialog.ts
 import { spawn } from "child_process";
@@ -2821,7 +3421,7 @@ function chooseFolder() {
 
 // src/core/watch.ts
 import { EventEmitter } from "events";
-import path10 from "path";
+import path12 from "path";
 import chokidar from "chokidar";
 var BoardWatcher = class extends EventEmitter {
   watcher = null;
@@ -2839,23 +3439,23 @@ var BoardWatcher = class extends EventEmitter {
     this.started = true;
     this.watcher = chokidar.watch(this.store.paths.tasks, {
       ignoreInitial: true,
-      ignored: (file) => path10.basename(file).startsWith("."),
+      ignored: (file) => path12.basename(file).startsWith("."),
       awaitWriteFinish: { stabilityThreshold: 20, pollInterval: 10 }
     });
     this.watcher.on("add", (file) => this.emitFor("created", file)).on("change", (file) => this.emitFor("updated", file)).on("unlink", (file) => {
-      const id = path10.basename(file, ".json");
+      const id = path12.basename(file, ".json");
       this.emit("board", { type: "deleted", id });
     });
-    const data = path10.resolve(this.store.paths.data);
+    const data = path12.resolve(this.store.paths.data);
     this.dataWatcher = chokidar.watch(data, {
       ignoreInitial: true,
       depth: 0,
       // .ticketrail is itself a dot-directory: skip the dotfiles inside it, not the root
-      ignored: (file) => path10.resolve(file) !== data && path10.basename(file).startsWith("."),
+      ignored: (file) => path12.resolve(file) !== data && path12.basename(file).startsWith("."),
       awaitWriteFinish: { stabilityThreshold: 20, pollInterval: 10 }
     });
     const foldersChanged = (file) => {
-      if (path10.resolve(file) !== path10.resolve(this.store.paths.folders)) return;
+      if (path12.resolve(file) !== path12.resolve(this.store.paths.folders)) return;
       this.emit("board", { type: "folders", folders: this.store.folders() });
     };
     this.dataWatcher.on("add", foldersChanged).on("change", foldersChanged).on("unlink", foldersChanged);
@@ -2863,7 +3463,7 @@ var BoardWatcher = class extends EventEmitter {
   }
   emitFor(type, file) {
     if (!file.endsWith(".json")) return;
-    const id = path10.basename(file, ".json");
+    const id = path12.basename(file, ".json");
     const task = this.store.get(id);
     if (!task) return;
     this.emit("board", { type, id, task });
@@ -2907,177 +3507,8 @@ function waitFor(store, probe, timeoutMs2) {
 }
 
 // src/core/agents.ts
-import fs10 from "fs";
-import path12 from "path";
-
-// src/core/skills.ts
-import crypto2 from "crypto";
-import fs9 from "fs";
-import path11 from "path";
-var SKILL_FILE = "SKILL.md";
-function skillsDir(root) {
-  return path11.join(root, ".claude", "skills");
-}
-function skillVersion(raw) {
-  return crypto2.createHash("sha1").update(raw).digest("hex").slice(0, 12);
-}
-function locate(root, name2) {
-  if (!isSkillName(name2)) {
-    throw refuse(400, `"${name2}" is not a valid skill name: use lowercase letters, digits and single hyphens, at most 64 characters`);
-  }
-  const base = skillsDir(root);
-  const dir = path11.join(base, name2);
-  const isLink = (file) => {
-    try {
-      return fs9.lstatSync(file).isSymbolicLink();
-    } catch {
-      return false;
-    }
-  };
-  return { dir, linked: isLink(dir) || isLink(path11.join(dir, SKILL_FILE)) };
-}
-function existing(root, name2) {
-  const found = locate(root, name2);
-  if (!fs9.existsSync(path11.join(found.dir, SKILL_FILE))) throw refuse(404, `No skill named "${name2}"`);
-  return found;
-}
-function writable(root, name2) {
-  const { dir, linked } = existing(root, name2);
-  if (linked) throw refuse(403, `"${name2}" is a symlink to somewhere else; edit it where it lives`);
-  return dir;
-}
-function listFiles(dir, prefix = "") {
-  const out = [];
-  let entries;
-  try {
-    entries = fs9.readdirSync(path11.join(dir, prefix), { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) out.push(...listFiles(dir, rel));
-    else if (rel !== SKILL_FILE) out.push(rel);
-    if (out.length >= 200) break;
-  }
-  return out.sort();
-}
-function summarize(name2, dir, linked, raw) {
-  const file = path11.join(dir, SKILL_FILE);
-  const { frontmatter, body, valid } = parseFrontmatter(raw);
-  return {
-    name: name2,
-    description: frontmatter.description ?? "",
-    managed: MANAGED_SKILLS.includes(name2),
-    readonly: linked,
-    files: listFiles(dir),
-    updatedAt: fs9.statSync(file).mtime.toISOString(),
-    raw,
-    frontmatter,
-    frontmatterValid: valid,
-    body,
-    version: skillVersion(raw),
-    path: file
-  };
-}
-function listSkills(root) {
-  let entries;
-  try {
-    entries = fs9.readdirSync(skillsDir(root));
-  } catch {
-    return [];
-  }
-  const skills = [];
-  for (const name2 of entries.sort()) {
-    if (!isSkillName(name2)) continue;
-    try {
-      const { raw, frontmatter, body, frontmatterValid, version, path: _path, ...summary } = readSkill(root, name2);
-      skills.push(summary);
-    } catch {
-    }
-  }
-  return skills;
-}
-function readSkill(root, name2) {
-  const { dir, linked } = existing(root, name2);
-  return summarize(name2, dir, linked, fs9.readFileSync(path11.join(dir, SKILL_FILE), "utf8"));
-}
-function writeAtomic(file, text) {
-  const tmp = path11.join(path11.dirname(file), `.tmp-${path11.basename(file)}-${process.pid}-${Date.now()}`);
-  fs9.writeFileSync(tmp, text, "utf8");
-  fs9.renameSync(tmp, file);
-}
-function writeSkill(root, name2, raw, expectedVersion, force = false) {
-  if (typeof raw !== "string") throw refuse(400, "A skill needs its text");
-  const dir = writable(root, name2);
-  const file = path11.join(dir, SKILL_FILE);
-  const current = fs9.readFileSync(file, "utf8");
-  if (!force && expectedVersion && skillVersion(current) !== expectedVersion) {
-    throw refuse(409, `"${name2}" changed on disk since you opened it`);
-  }
-  writeAtomic(file, raw);
-  return readSkill(root, name2);
-}
-function titleFor(name2) {
-  return name2.split("-").filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
-}
-function skillTemplate(name2, description) {
-  return [
-    "---",
-    `name: ${name2}`,
-    `description: ${JSON.stringify(description)}`,
-    "---",
-    "",
-    `# ${titleFor(name2)}`,
-    "",
-    "## When to use",
-    "",
-    "- Describe the situations where Claude should reach for this skill.",
-    "",
-    "## Steps",
-    "",
-    "1. First step.",
-    "2. Second step.",
-    ""
-  ].join("\n");
-}
-function createSkill(root, input) {
-  const name2 = typeof input.name === "string" ? input.name.trim() : "";
-  const description = typeof input.description === "string" ? input.description.trim().replace(/\s+/g, " ") : "";
-  const { dir } = locate(root, name2);
-  if (!description) throw refuse(400, "A skill needs a description: it is how Claude decides when to use it");
-  if (description.length > MAX_SKILL_DESCRIPTION) {
-    throw refuse(400, `Keep the description under ${MAX_SKILL_DESCRIPTION} characters`);
-  }
-  if (fs9.existsSync(dir)) throw refuse(409, `A skill named "${name2}" already exists`);
-  fs9.mkdirSync(dir, { recursive: true });
-  const raw = typeof input.raw === "string" && input.raw.trim() ? input.raw : skillTemplate(name2, description);
-  writeAtomic(path11.join(dir, SKILL_FILE), raw);
-  return readSkill(root, name2);
-}
-function deleteSkill(root, name2) {
-  const dir = writable(root, name2);
-  if (MANAGED_SKILLS.includes(name2)) {
-    throw refuse(403, `"${name2}" comes with Ticketrail and cannot be deleted; /ticketrail-work depends on it`);
-  }
-  fs9.rmSync(dir, { recursive: true, force: true });
-  return { removed: name2 };
-}
-function deleteSkills(root, names) {
-  if (!Array.isArray(names) || !names.length) throw refuse(400, "Pick at least one skill to delete");
-  const removed = [];
-  const failed = [];
-  for (const name2 of new Set(names.map(String))) {
-    try {
-      deleteSkill(root, name2);
-      removed.push(name2);
-    } catch (err) {
-      failed.push({ name: name2, reason: err.message });
-    }
-  }
-  return { removed, failed };
-}
+import fs11 from "fs";
+import path13 from "path";
 
 // src/core/agent-templates.ts
 var AGENT_TEMPLATES = {
@@ -3140,43 +3571,43 @@ var AGENT_TEMPLATES = {
 // src/core/agents.ts
 var isAgentName = isSkillName;
 function agentsDir(root) {
-  return path12.join(root, ".claude", "agents");
+  return path13.join(root, ".claude", "agents");
 }
-function locate2(root, name2) {
+function locate3(root, name2) {
   if (!isAgentName(name2)) {
     throw refuse(400, `"${name2}" is not a valid agent name: use lowercase letters, digits and single hyphens, at most 64 characters`);
   }
-  const file = path12.join(agentsDir(root), `${name2}.md`);
+  const file = path13.join(agentsDir(root), `${name2}.md`);
   let linked = false;
   try {
-    linked = fs10.lstatSync(file).isSymbolicLink();
+    linked = fs11.lstatSync(file).isSymbolicLink();
   } catch {
   }
   return { file, linked };
 }
-function existing2(root, name2) {
-  const found = locate2(root, name2);
-  if (!fs10.existsSync(found.file)) throw refuse(404, `No agent named "${name2}"`);
+function existing3(root, name2) {
+  const found = locate3(root, name2);
+  if (!fs11.existsSync(found.file)) throw refuse(404, `No agent named "${name2}"`);
   return found;
 }
-function writable2(root, name2) {
-  const { file, linked } = existing2(root, name2);
+function writable3(root, name2) {
+  const { file, linked } = existing3(root, name2);
   if (linked) throw refuse(403, `"${name2}" is a symlink to somewhere else; edit it where it lives`);
   return file;
 }
 function agentExists(root, name2) {
-  return isAgentName(name2) && fs10.existsSync(path12.join(agentsDir(root), `${name2}.md`));
+  return isAgentName(name2) && fs11.existsSync(path13.join(agentsDir(root), `${name2}.md`));
 }
 function readAgent(root, name2) {
-  const { file, linked } = existing2(root, name2);
-  const raw = fs10.readFileSync(file, "utf8");
+  const { file, linked } = existing3(root, name2);
+  const raw = fs11.readFileSync(file, "utf8");
   const { frontmatter, body, valid } = parseFrontmatter(raw);
   return {
     name: name2,
     description: frontmatter.description ?? "",
     model: frontmatter.model || null,
     readonly: linked,
-    updatedAt: fs10.statSync(file).mtime.toISOString(),
+    updatedAt: fs11.statSync(file).mtime.toISOString(),
     raw,
     frontmatter,
     frontmatterValid: valid,
@@ -3186,34 +3617,34 @@ function readAgent(root, name2) {
   };
 }
 function listAgents(root) {
-  let entries;
+  let entries2;
   try {
-    entries = fs10.readdirSync(agentsDir(root));
+    entries2 = fs11.readdirSync(agentsDir(root));
   } catch {
     return [];
   }
   const agents = [];
-  for (const entry of entries.sort()) {
+  for (const entry of entries2.sort()) {
     if (!entry.endsWith(".md")) continue;
     const name2 = entry.slice(0, -3);
     if (!isAgentName(name2)) continue;
     try {
-      const { raw, frontmatter, body, frontmatterValid, version, path: _path, ...summary } = readAgent(root, name2);
-      agents.push(summary);
+      const { raw, frontmatter, body, frontmatterValid, version, path: _path, ...summary2 } = readAgent(root, name2);
+      agents.push(summary2);
     } catch {
     }
   }
   return agents;
 }
 function writeAtomic2(file, text) {
-  const tmp = path12.join(path12.dirname(file), `.tmp-${path12.basename(file)}-${process.pid}-${Date.now()}`);
-  fs10.writeFileSync(tmp, text, "utf8");
-  fs10.renameSync(tmp, file);
+  const tmp = path13.join(path13.dirname(file), `.tmp-${path13.basename(file)}-${process.pid}-${Date.now()}`);
+  fs11.writeFileSync(tmp, text, "utf8");
+  fs11.renameSync(tmp, file);
 }
 function writeAgent(root, name2, raw, expectedVersion, force = false) {
   if (typeof raw !== "string") throw refuse(400, "An agent needs its text");
-  const file = writable2(root, name2);
-  const current = fs10.readFileSync(file, "utf8");
+  const file = writable3(root, name2);
+  const current = fs11.readFileSync(file, "utf8");
   if (!force && expectedVersion && skillVersion(current) !== expectedVersion) {
     throw refuse(409, `"${name2}" changed on disk since you opened it`);
   }
@@ -3229,29 +3660,29 @@ function createAgent(root, input) {
   const template = typeof input.template === "string" ? input.template : "blank";
   const fallback = AGENT_TEMPLATES[template]?.description ?? "";
   const description = (typeof input.description === "string" ? input.description.trim().replace(/\s+/g, " ") : "") || fallback;
-  const { file } = locate2(root, name2);
+  const { file } = locate3(root, name2);
   if (!description) throw refuse(400, "An agent needs a description: it says what the agent is for");
   if (description.length > MAX_SKILL_DESCRIPTION) {
     throw refuse(400, `Keep the description under ${MAX_SKILL_DESCRIPTION} characters`);
   }
-  if (fs10.existsSync(file)) throw refuse(409, `An agent named "${name2}" already exists`);
-  fs10.mkdirSync(path12.dirname(file), { recursive: true });
+  if (fs11.existsSync(file)) throw refuse(409, `An agent named "${name2}" already exists`);
+  fs11.mkdirSync(path13.dirname(file), { recursive: true });
   const raw = typeof input.raw === "string" && input.raw.trim() ? input.raw : agentTemplate(name2, description, template);
   writeAtomic2(file, raw);
   return readAgent(root, name2);
 }
 function deleteAgent(root, name2) {
-  const file = writable2(root, name2);
-  fs10.rmSync(file, { force: true });
+  const file = writable3(root, name2);
+  fs11.rmSync(file, { force: true });
   return { removed: name2 };
 }
 
 // src/core/skill-import.ts
 import { spawn as spawn2 } from "child_process";
 import crypto3 from "crypto";
-import fs11 from "fs";
+import fs12 from "fs";
 import os4 from "os";
-import path13 from "path";
+import path14 from "path";
 var SCAN_TTL_MS = 15 * 6e4;
 var CLONE_TIMEOUT_MS = 9e4;
 var MAX_SKILLS = 500;
@@ -3277,7 +3708,7 @@ function parseRepoUrl(input) {
   if (page && /^(www\.)?(github\.com|gitlab\.com)$/.test(url.hostname)) {
     const [, owner, name2, ref, rest] = page;
     let subdir = rest ? decodeURIComponent(rest).replace(/\/+$/, "") : null;
-    if (subdir && path13.posix.basename(subdir) === SKILL_FILE) subdir = path13.posix.dirname(subdir);
+    if (subdir && path14.posix.basename(subdir) === SKILL_FILE) subdir = path14.posix.dirname(subdir);
     return { repo: `${url.origin}/${owner}/${name2}.git`, ref: decodeURIComponent(ref), subdir: subdir || null };
   }
   url.hash = "";
@@ -3309,17 +3740,17 @@ function git(args, cwd) {
 }
 function findSkillDirs(dir, rel = "", found = []) {
   if (found.length >= MAX_SKILLS) return found;
-  let entries;
+  let entries2;
   try {
-    entries = fs11.readdirSync(path13.join(dir, rel), { withFileTypes: true });
+    entries2 = fs12.readdirSync(path14.join(dir, rel), { withFileTypes: true });
   } catch {
     return found;
   }
-  if (entries.some((e) => e.isFile() && e.name === SKILL_FILE)) {
+  if (entries2.some((e) => e.isFile() && e.name === SKILL_FILE)) {
     found.push(rel);
     return found;
   }
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const entry of entries2.sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
       findSkillDirs(dir, rel ? `${rel}/${entry.name}` : entry.name, found);
     }
@@ -3328,7 +3759,7 @@ function findSkillDirs(dir, rel = "", found = []) {
 }
 function walkFiles(dir, rel = "") {
   const out = [];
-  for (const entry of fs11.readdirSync(path13.join(dir, rel), { withFileTypes: true })) {
+  for (const entry of fs12.readdirSync(path14.join(dir, rel), { withFileTypes: true })) {
     if (SKIP_DIRS.has(entry.name)) continue;
     const child = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) out.push(...walkFiles(dir, child));
@@ -3338,28 +3769,28 @@ function walkFiles(dir, rel = "") {
 }
 function skillName(declared, folder) {
   if (isSkillName(declared)) return declared;
-  const base = folder ? path13.posix.basename(folder) : "";
+  const base = folder ? path14.posix.basename(folder) : "";
   if (isSkillName(base)) return base;
   const slug = String(declared || base).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
   return isSkillName(slug) ? slug : null;
 }
 function describe(root, cloneDir, scan) {
-  const base = scan.subdir ? path13.resolve(cloneDir, scan.subdir) : cloneDir;
-  const inside = base === cloneDir || base.startsWith(cloneDir + path13.sep);
-  if (!inside || !fs11.existsSync(base) || !fs11.lstatSync(base).isDirectory()) {
+  const base = scan.subdir ? path14.resolve(cloneDir, scan.subdir) : cloneDir;
+  const inside = base === cloneDir || base.startsWith(cloneDir + path14.sep);
+  if (!inside || !fs12.existsSync(base) || !fs12.lstatSync(base).isDirectory()) {
     throw refuse(404, `The repository has no folder "${scan.subdir}"`);
   }
   const prefix = scan.subdir ? `${scan.subdir}/` : "";
   const skills = findSkillDirs(base).map((rel) => {
-    const raw = fs11.readFileSync(path13.join(base, rel, SKILL_FILE), "utf8");
+    const raw = fs12.readFileSync(path14.join(base, rel, SKILL_FILE), "utf8");
     const { frontmatter } = parseFrontmatter(raw);
-    const name2 = skillName(frontmatter.name ?? "", rel || (scan.subdir ?? "") || path13.basename(scan.repo, ".git"));
+    const name2 = skillName(frontmatter.name ?? "", rel || (scan.subdir ?? "") || path14.basename(scan.repo, ".git"));
     return {
       path: (prefix + rel).replace(/\/$/, "") || ".",
       name: name2,
       description: frontmatter.description ?? "",
-      files: walkFiles(path13.join(base, rel)).length - 1,
-      exists: !!name2 && fs11.existsSync(path13.join(skillsDir(root), name2)),
+      files: walkFiles(path14.join(base, rel)).length - 1,
+      exists: !!name2 && fs12.existsSync(path14.join(skillsDir(root), name2)),
       duplicateOf: null
     };
   });
@@ -3385,11 +3816,11 @@ function forget(id) {
   if (!clone) return;
   clearTimeout(clone.timer);
   clones.delete(id);
-  fs11.rmSync(clone.dir, { recursive: true, force: true });
+  fs12.rmSync(clone.dir, { recursive: true, force: true });
 }
 async function scanRepo(root, url) {
   const target = parseRepoUrl(url);
-  const dir = fs11.mkdtempSync(path13.join(os4.tmpdir(), "pk-skill-import-"));
+  const dir = fs12.mkdtempSync(path14.join(os4.tmpdir(), "pk-skill-import-"));
   try {
     const args = ["-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--single-branch", "--no-tags"];
     if (target.ref) args.push("--branch", target.ref);
@@ -3402,7 +3833,7 @@ async function scanRepo(root, url) {
     clones.set(id, { dir, scan, timer });
     return scan;
   } catch (err) {
-    fs11.rmSync(dir, { recursive: true, force: true });
+    fs12.rmSync(dir, { recursive: true, force: true });
     throw err;
   }
 }
@@ -3427,10 +3858,10 @@ function importSkills(root, input) {
       result.skipped.push({ path: skill.path, reason: `another selected skill is also called "${skill.name}"` });
       continue;
     }
-    const dest = path13.join(skillsDir(root), skill.name);
+    const dest = path14.join(skillsDir(root), skill.name);
     let destIsLink = false;
     try {
-      destIsLink = fs11.lstatSync(dest).isSymbolicLink();
+      destIsLink = fs12.lstatSync(dest).isSymbolicLink();
     } catch {
     }
     if (MANAGED_SKILLS.includes(skill.name)) {
@@ -3441,28 +3872,28 @@ function importSkills(root, input) {
       result.skipped.push({ path: skill.path, reason: `"${skill.name}" is a symlink in this project` });
       continue;
     }
-    if (fs11.existsSync(dest) && !overwrite) {
+    if (fs12.existsSync(dest) && !overwrite) {
       result.skipped.push({ path: skill.path, reason: `"${skill.name}" already exists` });
       continue;
     }
-    const source = path13.join(clone.dir, skill.path === "." ? "" : skill.path);
+    const source = path14.join(clone.dir, skill.path === "." ? "" : skill.path);
     const files = walkFiles(source);
-    const bytes = files.reduce((n, f) => n + fs11.statSync(path13.join(source, f)).size, 0);
+    const bytes = files.reduce((n, f) => n + fs12.statSync(path14.join(source, f)).size, 0);
     if (bytes > MAX_SKILL_BYTES) {
       result.skipped.push({ path: skill.path, reason: "larger than 10 MB" });
       continue;
     }
-    const staging = path13.join(skillsDir(root), `.import-${skill.name}-${process.pid}-${Date.now()}`);
-    fs11.mkdirSync(staging, { recursive: true });
+    const staging = path14.join(skillsDir(root), `.import-${skill.name}-${process.pid}-${Date.now()}`);
+    fs12.mkdirSync(staging, { recursive: true });
     try {
       for (const file of files) {
-        fs11.mkdirSync(path13.dirname(path13.join(staging, file)), { recursive: true });
-        fs11.copyFileSync(path13.join(source, file), path13.join(staging, file));
+        fs12.mkdirSync(path14.dirname(path14.join(staging, file)), { recursive: true });
+        fs12.copyFileSync(path14.join(source, file), path14.join(staging, file));
       }
-      fs11.rmSync(dest, { recursive: true, force: true });
-      fs11.renameSync(staging, dest);
+      fs12.rmSync(dest, { recursive: true, force: true });
+      fs12.renameSync(staging, dest);
     } catch (err) {
-      fs11.rmSync(staging, { recursive: true, force: true });
+      fs12.rmSync(staging, { recursive: true, force: true });
       throw err;
     }
     taken.add(skill.name);
@@ -3598,7 +4029,7 @@ data: ${JSON.stringify(data)}
 };
 
 // src/server/session.ts
-import fs12 from "fs";
+import fs13 from "fs";
 var SESSION_ENTRIES = 300;
 var POLL_MS = 1e3;
 function isLive(task) {
@@ -3623,11 +4054,11 @@ function open2(store, id, home) {
     return { ok: false, status: 403, error: "That transcript is not inside the Claude Code projects folder" };
   }
   const reader = new SessionReader(session.transcript, session.from, store.root);
-  const { entries, cut: cut2 } = lastEntries(reader.read(session.to), SESSION_ENTRIES);
+  const { entries: entries2, cut: cut2 } = lastEntries(reader.read(session.to), SESSION_ENTRIES);
   return {
     ok: true,
     task,
-    snapshot: { recorded: true, live: isLive(task), entries, clipped: reader.clipped || cut2 },
+    snapshot: { recorded: true, live: isLive(task), entries: entries2, clipped: reader.clipped || cut2 },
     reader
   };
 }
@@ -3680,8 +4111,8 @@ data: ${JSON.stringify(data)}
     const task = store.get(id);
     const same = task?.session?.transcript === transcript && task.session.from === from2;
     const to = same ? task.session.to : null;
-    const entries = reader.read(to);
-    if (entries.length) send("entries", entries);
+    const entries2 = reader.read(to);
+    if (entries2.length) send("entries", entries2);
     if (!task || !same || !isLive(task)) {
       send("end", {});
       stop();
@@ -3689,7 +4120,7 @@ data: ${JSON.stringify(data)}
     }
   };
   try {
-    watcher = fs12.watch(transcript, () => check());
+    watcher = fs13.watch(transcript, () => check());
     watcher.on("error", () => {
       watcher?.close();
       watcher = null;
@@ -3705,11 +4136,11 @@ data: ${JSON.stringify(data)}
 }
 
 // src/server/upload.ts
-import fs13 from "fs";
-import path14 from "path";
+import fs14 from "fs";
+import path15 from "path";
 async function streamToFile(req, destination) {
-  fs13.mkdirSync(path14.dirname(destination), { recursive: true });
-  const out = fs13.createWriteStream(destination);
+  fs14.mkdirSync(path15.dirname(destination), { recursive: true });
+  const out = fs14.createWriteStream(destination);
   let size = 0;
   try {
     for await (const chunk of req) {
@@ -3722,19 +4153,19 @@ async function streamToFile(req, destination) {
     await new Promise((resolve, reject) => out.end((err) => err ? reject(err) : resolve()));
   } catch (err) {
     out.destroy();
-    fs13.rmSync(destination, { force: true });
+    fs14.rmSync(destination, { force: true });
     throw err;
   }
   if (size === 0) {
-    fs13.rmSync(destination, { force: true });
+    fs14.rmSync(destination, { force: true });
     throw new Error("That file is empty");
   }
   return size;
 }
 
 // src/server/static.ts
-import fs14 from "fs";
-import path15 from "path";
+import fs15 from "fs";
+import path16 from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 var MIME = {
   ".html": "text/html; charset=utf-8",
@@ -3747,57 +4178,57 @@ var MIME = {
   ".woff2": "font/woff2"
 };
 function resolveWebRoot() {
-  const here = path15.dirname(fileURLToPath2(import.meta.url));
+  const here = path16.dirname(fileURLToPath2(import.meta.url));
   const candidates = [
-    path15.join(here, "web"),
+    path16.join(here, "web"),
     // dist/cli.js -> dist/web
-    path15.join(here, "..", "dist", "web"),
+    path16.join(here, "..", "dist", "web"),
     // src/server/*.ts (tsx dev) -> ../../dist/web
-    path15.join(here, "..", "..", "dist", "web")
+    path16.join(here, "..", "..", "dist", "web")
   ];
   for (const dir of candidates) {
-    if (fs14.existsSync(path15.join(dir, "index.html"))) return path15.resolve(dir);
+    if (fs15.existsSync(path16.join(dir, "index.html"))) return path16.resolve(dir);
   }
   return null;
 }
 function serveStatic(webRoot, pathname, res) {
   const rel = pathname.replace(/^\/+/, "") || "index.html";
-  let file = path15.resolve(webRoot, rel);
-  if (!file.startsWith(webRoot) || !fs14.existsSync(file) || fs14.statSync(file).isDirectory()) {
-    file = path15.join(webRoot, "index.html");
+  let file = path16.resolve(webRoot, rel);
+  if (!file.startsWith(webRoot) || !fs15.existsSync(file) || fs15.statSync(file).isDirectory()) {
+    file = path16.join(webRoot, "index.html");
   }
-  if (!fs14.existsSync(file)) return false;
-  const ext = path15.extname(file);
+  if (!fs15.existsSync(file)) return false;
+  const ext = path16.extname(file);
   res.writeHead(200, {
     "content-type": MIME[ext] ?? "application/octet-stream",
     "cache-control": ext === ".html" ? "no-store" : "public, max-age=3600"
   });
-  fs14.createReadStream(file).pipe(res);
+  fs15.createReadStream(file).pipe(res);
   return true;
 }
 
 // src/server/folder-runner.ts
 import { spawn as nodeSpawn } from "child_process";
 import { randomUUID } from "crypto";
-import fs16 from "fs";
-import path17 from "path";
+import fs17 from "fs";
+import path18 from "path";
 
 // src/server/claude.ts
-import fs15 from "fs";
+import fs16 from "fs";
 import os5 from "os";
-import path16 from "path";
+import path17 from "path";
 var NO_CLAUDE = "Claude Code was not found. Install it, or set TICKETRAIL_CLAUDE_BIN to the claude binary.";
 function findClaude(explicit) {
   const named = explicit ?? envVar("CLAUDE_BIN");
-  if (named) return fs15.existsSync(named) ? named : null;
+  if (named) return fs16.existsSync(named) ? named : null;
   const names = process.platform === "win32" ? ["claude.exe", "claude.cmd", "claude"] : ["claude"];
-  const dirs = [...(process.env.PATH ?? "").split(path16.delimiter), path16.join(os5.homedir(), ".local", "bin"), path16.join(os5.homedir(), ".claude", "local")];
+  const dirs = [...(process.env.PATH ?? "").split(path17.delimiter), path17.join(os5.homedir(), ".local", "bin"), path17.join(os5.homedir(), ".claude", "local")];
   for (const dir of dirs) {
     if (!dir) continue;
     for (const name2 of names) {
-      const file = path16.join(dir, name2);
+      const file = path17.join(dir, name2);
       try {
-        if (fs15.statSync(file).isFile()) return file;
+        if (fs16.statSync(file).isFile()) return file;
       } catch {
       }
     }
@@ -3957,12 +4388,12 @@ var FolderRunner = class {
       "stream-json",
       "--verbose"
     ];
-    const logDir = path17.join(this.store.paths.runtime, "folder-runs");
+    const logDir = path18.join(this.store.paths.runtime, "folder-runs");
     let log = null;
     try {
-      fs16.mkdirSync(logDir, { recursive: true });
-      log = fs16.openSync(path17.join(logDir, `${folder.id}.log`), "a");
-      fs16.writeSync(log, `
+      fs17.mkdirSync(logDir, { recursive: true });
+      log = fs17.openSync(path18.join(logDir, `${folder.id}.log`), "a");
+      fs17.writeSync(log, `
 --- ${(/* @__PURE__ */ new Date()).toISOString()} ${resume ? "resume" : "new"} session ${sessionId}
 `);
     } catch {
@@ -3978,7 +4409,7 @@ var FolderRunner = class {
         env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights) }
       });
     } catch (err) {
-      if (log !== null) fs16.closeSync(log);
+      if (log !== null) fs17.closeSync(log);
       this.fault(folder.id, `Could not start Claude Code: ${err.message}`);
       return;
     }
@@ -3995,7 +4426,7 @@ var FolderRunner = class {
     this.changed();
     child.stderr?.on("data", (chunk) => {
       run3.stderr = (run3.stderr + chunk.toString()).slice(-4e3);
-      if (log !== null) fs16.writeSync(log, chunk);
+      if (log !== null) fs17.writeSync(log, chunk);
     });
     let finished = false;
     const done = (code, error) => {
@@ -4003,9 +4434,9 @@ var FolderRunner = class {
       finished = true;
       if (log !== null) {
         try {
-          fs16.writeSync(log, `--- exited ${error ? error.message : `with code ${code}`}
+          fs17.writeSync(log, `--- exited ${error ? error.message : `with code ${code}`}
 `);
-          fs16.closeSync(log);
+          fs17.closeSync(log);
         } catch {
         }
       }
@@ -4100,14 +4531,14 @@ var FolderRunner = class {
 };
 
 // src/core/board-chat.ts
-import fs17 from "fs";
-import path18 from "path";
+import fs18 from "fs";
+import path19 from "path";
 var MAX_CARD_IDEAS = 5;
 var MAX_MESSAGES = 200;
 var BoardChat = class {
   constructor(store) {
     this.store = store;
-    this.file = path18.join(store.paths.runtime, "board-chat.json");
+    this.file = path19.join(store.paths.runtime, "board-chat.json");
   }
   store;
   file;
@@ -4142,8 +4573,8 @@ var BoardChat = class {
     return this.update((chat) => {
       const idea = chat.messages.find((m) => m.id === messageId)?.cards?.[index];
       if (!idea) throw refuse(404, "That suggestion is gone. The chat was started over.");
-      const existing3 = idea.created ? this.store.get(idea.created) : null;
-      if (existing3 && !existing3.archived) return existing3;
+      const existing4 = idea.created ? this.store.get(idea.created) : null;
+      if (existing4 && !existing4.archived) return existing4;
       const task = this.store.create({ title: idea.title, description: idea.description, type: idea.type, column: "backlog" });
       idea.created = task.id;
       return task;
@@ -4169,10 +4600,10 @@ var BoardChat = class {
     });
   }
   update(change2) {
-    return withLock(path18.join(this.store.paths.locks, "board-chat.lock"), () => {
+    return withLock(path19.join(this.store.paths.locks, "board-chat.lock"), () => {
       const chat = this.read();
       const result = change2(chat);
-      fs17.mkdirSync(path18.dirname(this.file), { recursive: true });
+      fs18.mkdirSync(path19.dirname(this.file), { recursive: true });
       writeJsonAtomic(this.file, chat);
       return result;
     });
@@ -4323,7 +4754,7 @@ function run2(store, own, r) {
     }
     case "delete_folder": {
       const folder = existingFolder(store, r.folder);
-      return { state: "confirm", text: `Delete folder ${folder.name}`, folder: folder.id };
+      return { state: "confirm", text: `Delete folder ${folder.name}${contextNote(store, folder.id)}`, folder: folder.id };
     }
     case "move_card": {
       const task = cardFor(store, own, r.card);
@@ -4394,9 +4825,10 @@ function remove(store, action) {
     const folder = store.folders().find((f) => f.id === action.folder);
     if (!folder) throw refuse(404, "The folder is gone already.");
     const cards = store.list().filter((t) => t.folder === folder.id).length;
+    const files = contextNote(store, folder.id);
     store.deleteFolder(folder.id);
     const kept = cards ? `; its ${cards === 1 ? "card is" : `${cards} cards are`} in no folder now` : "";
-    return { id: action.id, at: now(), state: "done", text: `Deleted folder ${folder.name}${kept}` };
+    return { id: action.id, at: now(), state: "done", text: `Deleted folder ${folder.name}${files}${kept}` };
   }
   const { deleted } = store.deleteTask(action.card);
   return { id: action.id, at: now(), state: "done", text: `Deleted #${deleted.number} ${deleted.title}` };
@@ -4404,11 +4836,13 @@ function remove(store, action) {
 function undo(store, action) {
   const problem = undoProblem(action, store.list({ includeArchived: true }), store.folders());
   if (problem) throw refuse(409, `This can't be undone any more: ${problem}.`);
+  const filled = Boolean(action.newFolder && countFolderContext(store, action.newFolder));
+  if (filled && !action.card) throw refuse(409, "This can't be undone any more: the folder has context files in it.");
   if (action.created) store.deleteTask(action.card);
   else if (action.card) store.undoFromChat(action.card, action);
   else if (action.renamed) store.updateFolder(action.folder, { name: action.renamed.from });
   const folder = action.newFolder;
-  if (folder && store.folders().some((f) => f.id === folder) && !store.list({ includeArchived: true }).some((t) => t.folder === folder)) {
+  if (folder && !filled && store.folders().some((f) => f.id === folder) && !store.list({ includeArchived: true }).some((t) => t.folder === folder)) {
     store.deleteFolder(folder);
   }
   return { ...action, at: now(), state: "undone" };
@@ -4422,6 +4856,10 @@ function editAction(store, card, messageId, actionId, edit) {
   };
   if (card) store.update(card, (task) => apply(task.messages));
   else new BoardChat(store).edit(apply);
+}
+function contextNote(store, folder) {
+  const n = countFolderContext(store, folder);
+  return n ? ` and its ${n === 1 ? "context file" : `${n} context files`}` : "";
 }
 var name = (task) => `#${task.number} ${task.title}`;
 function cardFor(store, own, number) {
@@ -4445,8 +4883,8 @@ function laneFor(lane) {
 function folderFor(store, wanted, ownSession = false) {
   const clean = cleanFolderName(wanted);
   if (!clean) throw refuse(400, "A folder needs a name.");
-  const existing3 = store.folders().find((f) => f.name.toLowerCase() === clean.toLowerCase());
-  return existing3 ? { folder: existing3, isNew: false } : { folder: store.createFolder({ name: clean, ownSession }), isNew: true };
+  const existing4 = store.folders().find((f) => f.name.toLowerCase() === clean.toLowerCase());
+  return existing4 ? { folder: existing4, isNew: false } : { folder: store.createFolder({ name: clean, ownSession }), isNew: true };
 }
 function existingFolder(store, wanted) {
   const clean = cleanFolderName(wanted);
@@ -4486,7 +4924,7 @@ function isQuote(quote, said) {
 // src/server/chat-runner.ts
 import { spawn as nodeSpawn2 } from "child_process";
 import { createHash, randomUUID as randomUUID2 } from "crypto";
-import path19 from "path";
+import path20 from "path";
 var BOARD_CHAT = "board";
 var CHAT_TOOLS = "Read,Grep,Glob";
 var DEFAULT_MAX_RUNS = 2;
@@ -4837,8 +5275,8 @@ function activityOf(record, root) {
   if (!tool) return null;
   const input = tool.input ?? {};
   if (tool.name === "Read" && typeof input.file_path === "string") {
-    const relative2 = path19.relative(root, input.file_path);
-    return `Reading ${relative2 && !relative2.startsWith("..") ? relative2 : path19.basename(input.file_path)}`;
+    const relative2 = path20.relative(root, input.file_path);
+    return `Reading ${relative2 && !relative2.startsWith("..") ? relative2 : path20.basename(input.file_path)}`;
   }
   if (tool.name === "Grep" || tool.name === "Glob") return "Searching the project";
   return tool.name === "StructuredOutput" ? "Writing" : null;
@@ -4854,6 +5292,7 @@ ${clip(text, limit)}`] : [];
     `# #${task.number} ${task.title}
 Lane: ${task.column}${task.type ? `, type: ${task.type}` : ""}${task.labels.length ? `, labels: ${task.labels.join(", ")}` : ""}`,
     folderLine(store, task),
+    ...standing(contextText(store, task, CONTEXT_TEXT_LIMIT)),
     ...task.type === "question" || task.type === "investigation" ? [`A ${task.type} card never leads to code changes, so never offer to implement it.`] : [],
     ...field("Description", task.description),
     ...field("Plan", task.plan),
@@ -4866,6 +5305,12 @@ ${r.plan}`, r.result && `Result:
 ${r.result}`].filter(Boolean).map((t) => clip(t, RELATED_LIMIT)).join("\n")
     )
   ].join("\n\n");
+}
+function standing(text) {
+  return text ? [`# Standing context
+The user wrote this for all work here. Take it into account like a CLAUDE.md.
+
+${text}`] : [];
 }
 function folderLine(store, task) {
   const folders = store.folders();
@@ -4886,8 +5331,9 @@ function describeBoard(store) {
   };
   return [
     `# Board "${store.projectName()}"
-Each card is a JSON file: ${path19.join(store.paths.tasks, "<id>.json")}, with its full description, plan, result, messages and activity.`,
+Each card is a JSON file: ${path20.join(store.paths.tasks, "<id>.json")}, with its full description, plan, result, messages and activity.`,
     folderLine(store),
+    ...standing(contextText(store, { folder: null }, CONTEXT_TEXT_LIMIT)),
     ...COLUMNS.map((column) => {
       const cards = tasks.filter((t) => t.column === column);
       const lines = cards.map((t) => {
@@ -4985,8 +5431,8 @@ async function startServer(store, options = {}) {
   const tickTimers = /* @__PURE__ */ new Map();
   const runnerFor = (id, target) => {
     if (options.folderRunner === false) return null;
-    const existing3 = runners.get(id);
-    if (existing3) return existing3;
+    const existing4 = runners.get(id);
+    if (existing4) return existing4;
     const runner = new FolderRunner(target, {
       ...options.folderRunner,
       onChange: () => hub.broadcastWorkers(id, presenceOf(target, runners.get(id)))
@@ -5092,9 +5538,9 @@ async function startServer(store, options = {}) {
     const body = await readJsonBody(req);
     const raw = typeof body?.path === "string" ? body.path.trim() : "";
     if (!raw) return sendJson(res, 400, { error: "A folder path is required" });
-    const root = path20.resolve(raw.startsWith("~") ? raw.replace(/^~/, os6.homedir()) : raw);
-    if (!fs18.existsSync(root)) return sendJson(res, 400, { error: `No such folder: ${root}` });
-    if (!fs18.statSync(root).isDirectory()) return sendJson(res, 400, { error: `Not a folder: ${root}` });
+    const root = path21.resolve(raw.startsWith("~") ? raw.replace(/^~/, os6.homedir()) : raw);
+    if (!fs19.existsSync(root)) return sendJson(res, 400, { error: `No such folder: ${root}` });
+    if (!fs19.statSync(root).isDirectory()) return sendJson(res, 400, { error: `Not a folder: ${root}` });
     const created = !isBoard(root);
     if (created) initBoard(root);
     const record = addProject(root);
@@ -5276,6 +5722,36 @@ async function startServer(store, options = {}) {
   router.delete(
     "/api/projects/:pid/folders/:fid",
     board((s, { res, params }) => sendJson(res, 200, s.deleteFolder(params.fid)))
+  );
+  router.get("/api/projects/:pid/context", board((s, { res }) => sendJson(res, 200, listContext(s))));
+  router.post(
+    "/api/projects/:pid/context/:scope",
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, createContext(s, params.scope, { name: body.name, raw: body.raw }));
+    })
+  );
+  router.get(
+    "/api/projects/:pid/context/:scope/:name",
+    board((s, { res, params }) => sendJson(res, 200, readContext(s, params.scope, params.name)))
+  );
+  router.put(
+    "/api/projects/:pid/context/:scope/:name",
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, writeContext(s, params.scope, params.name, body.raw, body.version, body.force === true));
+    })
+  );
+  router.patch(
+    "/api/projects/:pid/context/:scope/:name",
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, changeContext(s, params.scope, params.name, { name: body.name, mode: body.mode }));
+    })
+  );
+  router.delete(
+    "/api/projects/:pid/context/:scope/:name",
+    board((s, { res, params }) => sendJson(res, 200, deleteContext(s, params.scope, params.name)))
   );
   router.get("/api/projects/:pid/skills", board((s, { res }) => sendJson(res, 200, listSkills(s.root))));
   router.post(
@@ -5489,19 +5965,19 @@ async function startServer(store, options = {}) {
   router.get(
     "/api/projects/:pid/files/:fileId",
     board((s, { res, url: url2, params }) => {
-      const dir = path20.resolve(s.paths.files);
-      const file = path20.resolve(dir, params.fileId);
-      if (!file.startsWith(dir) || !fs18.existsSync(file)) {
+      const dir = path21.resolve(s.paths.files);
+      const file = path21.resolve(dir, params.fileId);
+      if (!file.startsWith(dir) || !fs19.existsSync(file)) {
         return sendJson(res, 404, { error: "No such file" });
       }
       const known = s.list().flatMap((t) => t.attachments).find((a) => a.id === params.fileId);
       res.writeHead(200, {
-        "content-type": known?.mime ?? mimeForExtension(path20.extname(file)),
-        "content-length": fs18.statSync(file).size,
+        "content-type": known?.mime ?? mimeForExtension(path21.extname(file)),
+        "content-length": fs19.statSync(file).size,
         "cache-control": "private, max-age=31536000, immutable",
         ...url2.searchParams.has("download") && known ? { "content-disposition": `attachment; filename="${known.name.replace(/"/g, "")}"` } : {}
       });
-      fs18.createReadStream(file).pipe(res);
+      fs19.createReadStream(file).pipe(res);
     })
   );
   router.get("/api/board", board((s, { req, res }) => sendJson(res, 200, snap(s, req))));
@@ -5551,8 +6027,8 @@ async function startServer(store, options = {}) {
   });
   const actualPort = server.address().port;
   const url = `http://localhost:${actualPort}`;
-  fs18.mkdirSync(store.paths.runtime, { recursive: true });
-  fs18.writeFileSync(store.paths.serverInfo, JSON.stringify({ pid: process.pid, port: actualPort, url }, null, 2));
+  fs19.mkdirSync(store.paths.runtime, { recursive: true });
+  fs19.writeFileSync(store.paths.serverInfo, JSON.stringify({ pid: process.pid, port: actualPort, url }, null, 2));
   const close = async () => {
     for (const timer of tickTimers.values()) clearTimeout(timer);
     tickTimers.clear();
@@ -5566,8 +6042,8 @@ async function startServer(store, options = {}) {
     presencePolls.clear();
     await new Promise((resolve) => server.close(() => resolve()));
     try {
-      const current = JSON.parse(fs18.readFileSync(store.paths.serverInfo, "utf8"));
-      if (current.pid === process.pid) fs18.rmSync(store.paths.serverInfo, { force: true });
+      const current = JSON.parse(fs19.readFileSync(store.paths.serverInfo, "utf8"));
+      if (current.pid === process.pid) fs19.rmSync(store.paths.serverInfo, { force: true });
     } catch {
     }
   };
@@ -5603,13 +6079,13 @@ async function serveCommand(store, args) {
 }
 
 // src/cli/commands/board.ts
-import fs21 from "fs";
+import fs22 from "fs";
 
 // src/cli/io.ts
-import fs19 from "fs";
+import fs20 from "fs";
 function readStdin() {
   try {
-    return fs19.readFileSync(0, "utf8");
+    return fs20.readFileSync(0, "utf8");
   } catch {
     return "";
   }
@@ -5617,7 +6093,7 @@ function readStdin() {
 function textInput(args, positional, fileFlags = ["file"]) {
   const file = flagString(args, ...fileFlags);
   if (file === "-") return readStdin().trim();
-  if (file) return fs19.readFileSync(file, "utf8").trim();
+  if (file) return fs20.readFileSync(file, "utf8").trim();
   const text = flagString(args, "text");
   if (text) return text.trim();
   if (positional.length) return positional.join(" ").trim();
@@ -5629,8 +6105,8 @@ function printJson(value) {
 }
 
 // src/cli/commands/attach.ts
-import fs20 from "fs";
-import path21 from "path";
+import fs21 from "fs";
+import path22 from "path";
 function withPaths(store, task) {
   return {
     ...task,
@@ -5667,13 +6143,13 @@ function attachCommand(store, args, positional) {
   }
   const added = [];
   for (const file of files) {
-    if (!fs20.existsSync(file)) throw new Error(`No such file: ${file}`);
-    const stat = fs20.statSync(file);
+    if (!fs21.existsSync(file)) throw new Error(`No such file: ${file}`);
+    const stat = fs21.statSync(file);
     if (stat.isDirectory()) throw new Error(`${file} is a directory`);
     const { attachment } = store.attach(id, {
-      name: path21.basename(file),
-      mime: mimeForExtension(path21.extname(file)),
-      data: fs20.readFileSync(file),
+      name: path22.basename(file),
+      mime: mimeForExtension(path22.extname(file)),
+      data: fs21.readFileSync(file),
       addedBy: flagBool(args, "as-user") ? "user" : "claude"
     });
     added.push(attachment);
@@ -5702,7 +6178,7 @@ function addCommand(store, args, positional) {
     );
   }
   const descriptionFile = flagString(args, "description-file");
-  const description = descriptionFile ? descriptionFile === "-" ? textInput(args, [], ["description-file"]) : fs21.readFileSync(descriptionFile, "utf8") : flagString(args, "description") ?? "";
+  const description = descriptionFile ? descriptionFile === "-" ? textInput(args, [], ["description-file"]) : fs22.readFileSync(descriptionFile, "utf8") : flagString(args, "description") ?? "";
   const column = flagString(args, "column");
   if (column && !isColumn(column)) throw new Error(`Unknown column "${column}". One of: ${COLUMNS.join(", ")}`);
   const task = store.create({
@@ -5790,12 +6266,12 @@ function showCommand(store, positional) {
   if (!id) throw new Error("Usage: ticketrail show <id>");
   const task = store.find(id);
   if (!task) throw new Error(`No task with id "${id}"`);
-  const summary = (t) => ({ id: t.id, number: t.number, title: t.title, column: t.column });
+  const summary2 = (t) => ({ id: t.id, number: t.number, title: t.title, column: t.column });
   printJson({
     ...withPaths(store, task),
     ...task.folder ? { folderName: store.findFolder(task.folder)?.name ?? null } : {},
-    relatedCards: store.relatedOf(task).map(summary),
-    referencedBy: store.referencedBy(task.id).map(summary)
+    relatedCards: store.relatedOf(task).map(summary2),
+    referencedBy: store.referencedBy(task.id).map(summary2)
   });
 }
 function relateCommand(store, positional, unlink = false) {
@@ -5842,7 +6318,7 @@ function moveCommand(store, positional) {
 }
 function statusCommand(store) {
   const tasks = store.list();
-  const server = fs21.existsSync(store.paths.serverInfo) ? JSON.parse(fs21.readFileSync(store.paths.serverInfo, "utf8")) : null;
+  const server = fs22.existsSync(store.paths.serverInfo) ? JSON.parse(fs22.readFileSync(store.paths.serverInfo, "utf8")) : null;
   console.log(`Ticketrail \xB7 ${store.root}`);
   console.log(server ? `  server ${server.url} (pid ${server.pid})` : "  server not running \u2014 ticketrail serve");
   console.log("");
@@ -5858,6 +6334,12 @@ function statusCommand(store) {
     }
   }
   if (!tasks.length) console.log("  the board is empty");
+}
+function contextCommand(store, positional) {
+  const [ref] = positional;
+  const task = ref ? store.find(ref) : null;
+  if (!task) throw new Error(ref ? `No task with id "${ref}"` : "Usage: ticketrail context <card id or #number>");
+  console.log(contextText(store, task) || `No context files apply to #${task.number}.`);
 }
 function foldersCommand(store) {
   const tasks = store.list();
@@ -5900,8 +6382,9 @@ function folderCommand(store, args, positional) {
     }
     case "remove": {
       const folder = resolve();
+      const files = countFolderContext(store, folder.id);
       store.deleteFolder(folder.id);
-      return console.log(`folder "${folder.name}" removed; its cards are kept, unfiled`);
+      return console.log(`folder "${folder.name}" removed${files ? ` with its ${files} context file(s)` : ""}; its cards are kept, unfiled`);
     }
     default:
       throw new Error(usage);
@@ -5920,12 +6403,12 @@ function fileCommand(store, positional) {
 }
 
 // src/cli/commands/projects.ts
-import path22 from "path";
+import path23 from "path";
 function projectsCommand(args, positional) {
   const [action, target] = positional;
   if (action === "add") {
     if (!target) throw new Error("Usage: ticketrail projects add <path>");
-    const root = path22.resolve(target);
+    const root = path23.resolve(target);
     if (!isBoard(root)) {
       throw new Error(`${root} has no board. Run "ticketrail init" there first.`);
     }
@@ -6268,7 +6751,7 @@ async function hookCommand(args, positional) {
 }
 
 // src/cli/commands/work.ts
-import fs23 from "fs";
+import fs24 from "fs";
 
 // src/core/filter.ts
 var KINDS = ["label", "agent", "folder", "type"];
@@ -6324,15 +6807,15 @@ function describeFilter(filter, folders = []) {
 }
 
 // src/core/news.ts
-import fs22 from "fs";
-import path23 from "path";
+import fs23 from "fs";
+import path24 from "path";
 function markerFile(store, taskId) {
-  return path23.join(store.paths.runtime, "seen", taskId);
+  return path24.join(store.paths.runtime, "seen", taskId);
 }
 function seenSince(store, task) {
   let marker = "";
   try {
-    marker = fs22.readFileSync(markerFile(store, task.id), "utf8").trim();
+    marker = fs23.readFileSync(markerFile(store, task.id), "utf8").trim();
   } catch {
   }
   const start = task.startedAt ?? task.createdAt;
@@ -6352,8 +6835,8 @@ function hasNews(news) {
 function markSeen(store, task) {
   try {
     const file = markerFile(store, task.id);
-    fs22.mkdirSync(path23.dirname(file), { recursive: true });
-    fs22.writeFileSync(file, (/* @__PURE__ */ new Date()).toISOString());
+    fs23.mkdirSync(path24.dirname(file), { recursive: true });
+    fs23.writeFileSync(file, (/* @__PURE__ */ new Date()).toISOString());
   } catch {
   }
 }
@@ -6380,7 +6863,7 @@ Not finished yet: read the above, adjust your work if it changes anything, then 
 function codeChanged(script = process.argv[1]) {
   const stamp = () => {
     try {
-      return script ? fs23.statSync(fs23.realpathSync(script)).mtimeMs : null;
+      return script ? fs24.statSync(fs24.realpathSync(script)).mtimeMs : null;
     } catch {
       return null;
     }
@@ -6494,11 +6977,18 @@ async function nextCommand(store, args) {
   const folder = task.folder ? store.findFolder(task.folder) : null;
   const agent = task.agent ? readAgent(store.root, task.agent) : null;
   const worktree = findWorktree();
+  const context = deliverContext(store, task, {
+    session: process.env.CLAUDE_CODE_SESSION_ID,
+    pointers: Boolean(agent),
+    worktree: Boolean(worktree)
+  });
   say({
     status: "claimed",
     mode: task.mode,
     type: task.type,
     ...spec.name ? { worker: spec.name } : {},
+    // before the card: long output is cut at the end, and this must arrive
+    ...context ? { context } : {},
     task: withPaths(store, task),
     ...worktree ? {
       worktree: { path: worktree.path, branch: worktree.branch },
@@ -6515,12 +7005,12 @@ async function nextCommand(store, args) {
       relatedNote: `This card links ${related.length} related card(s). Read their plan and result for context before you start. They are context, not work: do not edit, move or claim them.`
     } : {},
     ...agent ? { agent: { name: agent.name, description: agent.description, path: agent.path } } : {},
-    guidance: agent ? delegationFor(task, agent.path) : guidanceFor(task)
+    guidance: agent ? delegationFor(task, agent.path, Boolean(context?.project || context?.folder)) : guidanceFor(task)
   });
 }
-function delegationFor(task, agentPath) {
+function delegationFor(task, agentPath, hasContext) {
   const name2 = task.agent;
-  return `This card is assigned to the project agent "${name2}". Do not do the work yourself: delegate the whole card to it with the Agent tool (subagent_type "${name2}"). If that agent type is unknown to this session (it was created after the session started), use a general-purpose subagent and tell it to follow ${agentPath} as its instructions. In the prompt, give it the card id, title, description, plan, attachment paths and related-card context from this output, tell it to log milestones with ticketrail log <id> "...", and give it this instruction: ${guidanceFor(task)} If it cannot finish, it must run ticketrail fail <id> "reason". When the subagent returns, run ticketrail check <id>; if the card is still In Progress, finish it yourself from the subagent's report with the same command.`;
+  return `This card is assigned to the project agent "${name2}". Do not do the work yourself: delegate the whole card to it with the Agent tool (subagent_type "${name2}"). If that agent type is unknown to this session (it was created after the session started), use a general-purpose subagent and tell it to follow ${agentPath} as its instructions. In the prompt, give it the card id, title, description, plan, attachment paths and related-card context from this output, ` + (hasContext ? `tell it to run ticketrail context ${task.id} first and follow what that prints, ` : "") + `tell it to log milestones with ticketrail log <id> "...", and give it this instruction: ${guidanceFor(task)} If it cannot finish, it must run ticketrail fail <id> "reason". When the subagent returns, run ticketrail check <id>; if the card is still In Progress, finish it yourself from the subagent's report with the same command.`;
 }
 function guidanceFor(task) {
   return finishFor(task) + chatNote(task);
@@ -6687,6 +7177,7 @@ Working the board (this is what /ticketrail-work uses):
   done <id> --file <summary.md>    store the result, move to Done
   fail <id> "reason"               stop and hand the card back to the user
   files <id>                       the card's attachments, with paths to open  -> JSON
+  context <id>                     the user's context files that apply to this card, in full
   attach <id> <file>...            attach a file to the card
   detach <id> <fileId>             remove an attachment
 
@@ -6718,7 +7209,7 @@ The model behind each status change is recorded on the card. It is read from the
 Claude Code session; pass --model <id> to say so yourself, or set recordModel to
 false in .ticketrail/config.json to record nothing.
 `;
-var WORKER_COMMANDS = /* @__PURE__ */ new Set(["check", "log", "ask", "plan", "done", "fail", "attach", "files", "detach", "show"]);
+var WORKER_COMMANDS = /* @__PURE__ */ new Set(["check", "log", "ask", "plan", "done", "fail", "attach", "files", "detach", "show", "context"]);
 async function main() {
   const [, , command = "help", ...rest] = process.argv;
   const args = parseArgs(rest);
@@ -6765,6 +7256,8 @@ async function main() {
       return filesCommand(store, positional);
     case "detach":
       return detachCommand(store, positional);
+    case "context":
+      return contextCommand(store, positional);
     case "add":
       return addCommand(store, args, positional);
     case "list":
