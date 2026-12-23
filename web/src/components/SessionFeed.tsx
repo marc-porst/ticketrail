@@ -225,7 +225,7 @@ function SavedSession({ projectId, taskId, run }: { projectId: string; taskId: s
   return <SessionRows entries={state.entries} clipped={state.clipped} error={state.error} empty="Nothing was recorded for this run." />;
 }
 
-function SessionRows({
+export function SessionRows({
   entries,
   clipped,
   error,

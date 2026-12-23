@@ -234,6 +234,10 @@ export interface PastSession {
   startedAt: string | null;
   endedAt: string;
   mode: Mode | null;
+  /** The Claude session it ran in and where in its transcript; null for runs from before this was kept. */
+  session: string | null;
+  from: number | null;
+  to: number | null;
 }
 
 /** Oldest past sessions, and their saved copies, are dropped beyond this many. */
@@ -338,6 +342,9 @@ export function normalizeTask(raw: any, fallbackId: string): Task {
             startedAt: typeof r?.startedAt === 'string' ? r.startedAt : null,
             endedAt: typeof r?.endedAt === 'string' ? r.endedAt : created,
             mode: r?.mode === 'plan' || r?.mode === 'implement' ? r.mode : null,
+            session: typeof r?.session === 'string' ? r.session : null,
+            from: Number.isInteger(r?.from) && r.from >= 0 ? r.from : null,
+            to: Number.isInteger(r?.to) && r.to >= 0 ? r.to : null,
           }))
           .slice(-MAX_SESSION_HISTORY)
       : [],

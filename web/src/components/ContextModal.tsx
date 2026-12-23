@@ -40,6 +40,7 @@ export function ContextModal({
   api,
   folders,
   initialScope = PROJECT_SCOPE,
+  initialName,
   onClose,
   onChanged,
 }: {
@@ -47,6 +48,8 @@ export function ContextModal({
   folders: Folder[];
   /** The folder it was opened from, or the project. */
   initialScope?: string;
+  /** The file to open there; the first one otherwise. */
+  initialName?: string;
   onClose: () => void;
   onChanged?: (listing: ContextListing) => void;
 }) {
@@ -110,9 +113,9 @@ export function ContextModal({
   useEffect(() => {
     void reload().then((found) => {
       const files = initialScope === PROJECT_SCOPE ? found?.project : found?.folders[initialScope];
-      if (files?.length) void open(files[0]);
+      if (files?.length) void open(files.find((f) => f.name === initialName) ?? files[0]);
     });
-  }, [reload, open, initialScope]);
+  }, [reload, open, initialScope, initialName]);
 
   // an editor (or Claude) may have touched the files while we were away
   useEffect(() => {

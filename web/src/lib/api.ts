@@ -1,4 +1,4 @@
-import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, ContextDoc, ContextListing, ContextMode, Folder, FolderColor, FolderPermissionMode, BoardMessage, Mode, NotificationSettings, ImportResult, RepoScan, RuleList, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
+import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, ContextDoc, ContextListing, ContextMode, Folder, FolderColor, FolderMemory, FolderPermissionMode, MemoryPage, BoardMessage, Mode, NotificationSettings, ImportResult, RepoScan, RuleList, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -198,6 +198,17 @@ export function apiFor(projectId: string) {
   /** A chat message; with `answers`, the reply to that question, and the options picked on it. */
   reply: (id: string, text: string, answer?: { answers: string; choices?: string[] }) =>
     request<Task>(`${base}/tasks/${id}/messages`, { method: 'POST', body: JSON.stringify({ text, ...answer }) }),
+
+  /** What a folder's own session remembers; reading it changes nothing. */
+  folderMemory: (id: string) => request<FolderMemory>(`${base}/folders/${id}/memory`),
+
+  /** A stretch of one run, the newest first; `before` asks for what came earlier. */
+  folderMemoryRun: (id: string, run: string, before: number | null) =>
+    request<MemoryPage>(`${base}/folders/${id}/memory/runs/${encodeURIComponent(run)}${before === null ? '' : `?before=${before}`}`),
+
+  /** Runs Claude once on an excerpt. */
+  summarizeMemory: (id: string) => request<FolderMemory['job']>(`${base}/folders/${id}/memory/summary`, { method: 'POST' }),
+  stopMemorySummary: (id: string) => request<{ stopped: boolean }>(`${base}/folders/${id}/memory/summary`, { method: 'DELETE' }),
 
   /** The context files of the project and of every folder. `scope` is "project" or a folder id. */
   context: () => request<ContextListing>(`${base}/context`),

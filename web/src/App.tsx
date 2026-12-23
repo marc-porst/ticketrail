@@ -51,6 +51,7 @@ import { MAX_RELATED, needsUser, type Column, type AgentSummary, type ContextLis
 // The skills view brings a syntax highlighter; load it only when it is opened.
 const SkillsModal = lazyView(() => import('./components/SkillsModal.tsx').then((m) => m.SkillsModal));
 const AgentsModal = lazyView(() => import('./components/AgentsModal.tsx').then((m) => m.AgentsModal));
+const FolderMemory = lazyView(() => import('./components/FolderMemory.tsx').then((m) => m.FolderMemory));
 const ContextModal = lazyView(() => import('./components/ContextModal.tsx').then((m) => m.ContextModal));
 const RelationsModal = lazyView(() => import('./components/RelationsModal.tsx').then((m) => m.RelationsModal));
 
@@ -100,6 +101,9 @@ export default function App() {
 
   /** The scope the context view is open on ("project" or a folder), or null while it is closed. */
   const [contextScope, setContextScope] = useState<string | null>(null);
+  const [contextName, setContextName] = useState<string | undefined>(undefined);
+  /** The folder whose memory is open. */
+  const [memoryOf, setMemoryOf] = useState<string | null>(null);
   const [context, setContext] = useState<ContextListing | null>(null);
   const folderKey = (snapshot?.folders ?? []).map((f) => f.id).join();
 
@@ -217,6 +221,9 @@ export default function App() {
   );
 
   const folders = useMemo(() => snapshot?.folders ?? [], [snapshot?.folders]);
+  const memoryFolder = memoryOf ? folders.find((f) => f.id === memoryOf) : undefined;
+  // the server only answers a browser on its own machine
+  const openMemory = snapshot?.chatLocal === true ? setMemoryOf : undefined;
   const byColumn = useMemo(() => groupByColumn(visible, folders), [visible, folders]);
 
   // Links are stored on the card that needs the context; count the other end here.
@@ -720,6 +727,7 @@ export default function App() {
               // finished work piles up: fold all but the latest, unless a search or filter is narrowing the board
               limit={meta.id === 'done' && !terms.length && !labelFilter ? DONE_VISIBLE : undefined}
               onOpen={(task) => setOpenId(task.id)}
+              onOpenMemory={openMemory}
               onAnswer={(task, question, label) =>
                 void run(() => api!.reply(task.id, label, { answers: question.id, choices: [label] }).then((t) => (refresh(), t)))
               }
@@ -789,7 +797,26 @@ export default function App() {
             setFoldersOpen(false);
             setContextScope(id);
           }}
+          onOpenMemory={openMemory && ((id) => (setFoldersOpen(false), openMemory(id)))}
         />
+      )}
+
+      {memoryFolder && api && (
+        <Suspense fallback={null}>
+          <FolderMemory
+            key={`${selected}/${memoryFolder.id}`}
+            api={api}
+            folder={memoryFolder}
+            session={snapshot.workers?.folderSessions?.find((s) => s.folder === memoryFolder.id)}
+            onClose={() => setMemoryOf(null)}
+            onOpenCard={(id) => (setMemoryOf(null), setOpenId(id))}
+            onOpenContext={(name) => {
+              setMemoryOf(null);
+              setContextName(name);
+              setContextScope(memoryFolder.id);
+            }}
+          />
+        </Suspense>
       )}
 
       {contextScope && api && (
@@ -799,7 +826,8 @@ export default function App() {
             api={api}
             folders={folders}
             initialScope={contextScope}
-            onClose={() => setContextScope(null)}
+            initialName={contextName}
+            onClose={() => (setContextScope(null), setContextName(undefined))}
             onChanged={setContext}
           />
         </Suspense>

@@ -281,6 +281,9 @@ export class Store {
         // finishedAt is cleared when a card is queued again; the saved copy knows when the run ended
         endedAt: this.savedSession(task.id, session.run)?.endedAt ?? task.finishedAt ?? now(),
         mode: task.mode,
+        session: session.id,
+        from: session.from,
+        to: session.to,
       };
       const history = [...task.sessionHistory.filter((h) => h.run !== session.run), past];
       for (const dropped of history.slice(0, Math.max(0, history.length - MAX_SESSION_HISTORY))) {
@@ -758,7 +761,10 @@ export class Store {
       if (changes.resetSession === true) folder.sessionId = null;
       if (changes.sessionId !== undefined) folder.sessionId = changes.sessionId;
       // what was allowed for a session ends with it
-      if (folder.sessionId !== session) folder.sessionRules = [];
+      if (folder.sessionId !== session) {
+        folder.sessionRules = [];
+        this.forgetMemory(id);
+      }
       this.saveFolders(folders);
       return folder;
     });
@@ -806,8 +812,14 @@ export class Store {
       const rest = folders.filter((f) => f.id !== id);
       this.saveFolders(rest);
       removeFolderContext(this, id);
+      this.forgetMemory(id);
       return rest;
     });
+  }
+
+  /** The summary of what a folder's session knew goes with the session. */
+  private forgetMemory(id: string): void {
+    if (/^[\w-]+$/.test(id)) fs.rmSync(path.join(this.paths.folderMemory, `${id}.json`), { force: true });
   }
 
   /** Replace a card's related links, noting what was linked and unlinked. */
