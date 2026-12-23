@@ -17,6 +17,36 @@ export function withPaths(store: Store, task: Task) {
   };
 }
 
+/**
+ * A claimed card without the board's own bookkeeping. The worker keeps all of
+ * this in its context, so it gets what the work needs; `show <id>` has the rest.
+ */
+export function forWorker(store: Store, task: Task) {
+  const {
+    activity: _activity,
+    session: _session,
+    sessionHistory: _sessionHistory,
+    resultHistory,
+    chatSession: _chatSession,
+    order: _order,
+    returnColumn: _returnColumn,
+    waiting: _waiting,
+    cancelRequested: _cancelRequested,
+    archived: _archived,
+    model: _model,
+    createdAt: _createdAt,
+    updatedAt: _updatedAt,
+    startedAt: _startedAt,
+    finishedAt: _finishedAt,
+    ...rest
+  } = withPaths(store, task);
+  const earlier = resultHistory.length;
+  return {
+    ...rest,
+    ...(earlier ? { earlierResults: `${earlier} result(s) older than this one. If they matter, run: ticketrail show ${task.id}` } : {}),
+  };
+}
+
 /** Longest a related card's description, plan or result may run in `next`. */
 export const RELATED_FIELD_LIMIT = 8000;
 
@@ -41,7 +71,8 @@ export function relatedContext(store: Store, task: Task) {
     archived: r.archived,
     inProgress: r.column === 'in-progress',
     description: clip(r.description, r.id),
-    plan: clip(r.plan, r.id),
+    // a card made from an investigation starts with a copy of its plan
+    plan: r.plan && r.plan === task.plan ? '(the same text as the plan of the card you claimed)' : clip(r.plan, r.id),
     result: clip(r.result, r.id),
     attachments: r.attachments.map((a) => ({ ...a, path: store.filePath(a) })),
   }));

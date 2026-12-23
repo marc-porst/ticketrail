@@ -4,8 +4,8 @@ import { waitFor } from '../../core/watch.ts';
 import { startHeartbeat, touchWorker } from '../../core/presence.ts';
 import { isWorkerName, type ActivityKind, type Message, type Task } from '../../core/task.ts';
 import { flagBool, flagList, flagNumber, flagString, type Args } from '../args.ts';
-import { printJson, textInput } from '../io.ts';
-import { relatedContext, withPaths } from './attach.ts';
+import { printCompact, printJson, textInput } from '../io.ts';
+import { forWorker, relatedContext } from './attach.ts';
 import { deliverContext } from '../../core/context.ts';
 import { agentExists, readAgent } from '../../core/agents.ts';
 import { describeFilter, isEmptyFilter, matchesFilter, parseFilter, type WorkFilter } from '../../core/filter.ts';
@@ -169,7 +169,7 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
   // a worker on a new machine or worktree gets the hooks on its first claim
   const hooks = ensureHooks(store);
   const say = (out: Record<string, unknown>) =>
-    printJson(
+    printCompact(
       hooks
         ? {
             ...out,
@@ -217,7 +217,7 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
     ...(spec.name ? { worker: spec.name } : {}),
     // before the card: long output is cut at the end, and this must arrive
     ...(context ? { context } : {}),
-    task: withPaths(store, task),
+    task: forWorker(store, task),
     ...(worktree
       ? {
           worktree: { path: worktree.path, branch: worktree.branch },
