@@ -114,6 +114,8 @@ export interface ActivityEntry {
   text: string;
   /** The model behind this entry. Absent on anything the user did. */
   model?: string;
+  /** Claude's own note on its work (`log`), so a running card can tell it from the board's notes. */
+  step?: true;
 }
 
 /** One choice Claude offers with a question; the board shows it as a button. */
@@ -382,6 +384,7 @@ export function normalizeTask(raw: any, fallbackId: string): Task {
           kind: (['info', 'file', 'test', 'status', 'error'].includes(a?.kind) ? a.kind : 'info') as ActivityKind,
           text: String(a?.text ?? ''),
           ...(typeof a?.model === 'string' && a.model ? { model: a.model } : {}),
+          ...(a?.step === true ? { step: true as const } : {}),
         }))
       : [],
     messages: Array.isArray(raw?.messages)

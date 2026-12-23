@@ -341,6 +341,21 @@ button {
   animation: pk-ping 1.8s var(--ease-out-quint) infinite;
 }
 
+/* a light passes down a running card's edge now and then; at rest (and with reduced motion) it is out of sight */
+@keyframes pk-rail {
+  0% { transform: translateY(-100%); }
+  60%, 100% { transform: translateY(250%); }
+}
+.pk-rail-live::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 40%;
+  background: linear-gradient(to bottom, transparent, oklch(0.95 0.09 165), transparent);
+  transform: translateY(-100%);
+  animation: pk-rail 3.6s ease-in-out infinite;
+}
+
 @keyframes pk-slide-in {
   from { transform: translateX(24px); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }

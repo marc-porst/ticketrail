@@ -872,9 +872,10 @@ export class Store {
     return result;
   }
 
-  activity(id: string, text: string, kind: ActivityKind = 'info'): Task {
+  /** Note something on a card. `step`: Claude says itself what it is doing. */
+  activity(id: string, text: string, kind: ActivityKind = 'info', step = false): Task {
     return this.update(id, (task) => {
-      task.activity.push({ at: now(), kind, text });
+      task.activity.push({ at: now(), kind, text, ...(step ? { step: true as const } : {}) });
     });
   }
 

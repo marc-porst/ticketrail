@@ -69,6 +69,7 @@ export function ColumnView({
     <Card
       key={task.id}
       task={task}
+      folder={folders.find((f) => f.id === task.folder)}
       onOpen={onOpen}
       onAnswer={onAnswer}
       insertBefore={overCardId === task.id && overZone === 'before'}
