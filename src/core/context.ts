@@ -258,6 +258,27 @@ export function writeContext(store: Store, scope: string, name: string, raw: unk
   });
 }
 
+/**
+ * Add text to the end of a file. It is opened for appending only, so what is
+ * in it stays byte for byte, even if someone else has just changed it.
+ */
+export function appendContext(store: Store, scope: string, name: string, raw: unknown): ContextDoc {
+  const text = checkText(raw).trim();
+  if (!text) throw refuse(400, 'There is no text to add');
+  return locked(store, () => {
+    const found = writable(store, scope, name);
+    const before = readText(store, found);
+    // a blank line in between, so that the new text never runs into the old
+    const gap = !before || /\n\r?\n$/.test(before) ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+    const added = `${gap}${text}\n`;
+    if (fs.statSync(found.file).size + Buffer.byteLength(added) > MAX_CONTEXT_BYTES) {
+      throw refuse(413, `"${found.name}" would grow past the ${MAX_CONTEXT_BYTES / 1024} KB a context file can hold`);
+    }
+    fs.appendFileSync(found.file, added, 'utf8');
+    return load(store, found);
+  });
+}
+
 /** Rename a file, or change when Claude gets it. */
 export function changeContext(store: Store, scope: string, name: string, changes: { name?: unknown; mode?: unknown }): ContextDoc {
   if (changes.mode !== undefined && !isContextMode(changes.mode)) throw refuse(400, `Unknown mode "${changes.mode}"`);

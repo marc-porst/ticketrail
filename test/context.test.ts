@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../src/core/store.ts';
 import {
+  appendContext,
   changeContext,
   CONTEXT_TEXT_LIMIT,
   contextText,
@@ -116,6 +117,43 @@ describe('context files', () => {
     expect(status(() => writeContext(store, 'project', 'a.md', 'three'))).toBe(409);
     expect(writeContext(store, 'project', 'a.md', 'three', doc.version, true).raw).toBe('three');
     expect(status(() => writeContext(store, 'project', 'a.md', 'x'.repeat(300_000), undefined, true))).toBe(413);
+  });
+
+  it('appends after what is there, with a blank line in between', () => {
+    for (const [before, after] of [
+      ['', 'new\n'],
+      ['old', 'old\n\nnew\n'],
+      ['old\n', 'old\n\nnew\n'],
+      ['old\n\n', 'old\n\nnew\n'],
+      ['old\r\n\r\n', 'old\r\n\r\nnew\n'],
+    ]) {
+      const { path: file } = createContext(store, 'project', { name: 'a.md', raw: before });
+      expect(appendContext(store, 'project', 'A.md', '\n new \n\n').raw, JSON.stringify(before)).toBe(after);
+      expect(fs.readFileSync(at(file), 'utf8')).toBe(after);
+      deleteContext(store, 'project', 'a.md');
+    }
+  });
+
+  it('appends without losing a byte, a change made meanwhile, or the setting', () => {
+    const doc = createContext(store, 'project', { name: 'a.md', raw: 'one' });
+    changeContext(store, 'project', 'a.md', { mode: 'on-demand' });
+    const odd = Buffer.from([0x6f, 0xff, 0xfe, 0x0a]); // not valid UTF-8
+    fs.writeFileSync(at(doc.path), odd);
+    expect(appendContext(store, 'project', 'a.md', 'two').mode).toBe('on-demand');
+    expect(fs.readFileSync(at(doc.path))).toEqual(Buffer.concat([odd, Buffer.from('\ntwo\n')]));
+  });
+
+  it('appends to a file that is there, and only what fits', () => {
+    expect(status(() => appendContext(store, 'project', 'none.md', 'x'))).toBe(404);
+    const doc = createContext(store, 'project', { name: 'a.md', raw: 'x'.repeat(200_000) });
+    expect(status(() => appendContext(store, 'project', 'a.md', 'y'.repeat(100_000)))).toBe(413);
+    expect(status(() => appendContext(store, 'project', 'a.md', ' \n'))).toBe(400);
+    expect(status(() => appendContext(store, 'project', 'a.md', undefined))).toBe(400);
+    expect(fs.statSync(at(doc.path)).size).toBe(200_000);
+    fs.writeFileSync(at('AGENTS.md'), 'linked');
+    fs.symlinkSync(at('AGENTS.md'), path.join(path.dirname(at(doc.path)), 'link.md'));
+    expect(status(() => appendContext(store, 'project', 'link.md', 'x'))).toBe(403);
+    expect(fs.readFileSync(at('AGENTS.md'), 'utf8')).toBe('linked');
   });
 
   it('renames with its setting, and not onto another file', () => {
@@ -368,6 +406,8 @@ describe('over HTTP', () => {
     const url = `/${a.id}/${encodeURIComponent('Über uns.md')}`;
     expect((await send('PUT', url, { raw: 'hi', version: made.body.version })).body.raw).toBe('hi');
     expect((await send('PUT', url, { raw: 'late', version: made.body.version })).status).toBe(409);
+    expect((await send('POST', `${url}/append`, { raw: 'more' }))).toMatchObject({ status: 200, body: { raw: 'hi\n\nmore\n' } });
+    expect((await send('POST', `/${a.id}/none.md/append`, { raw: 'more' })).status).toBe(404);
     expect((await send('PATCH', url, { mode: 'off', name: 'about.md' })).body).toMatchObject({ name: 'about.md', mode: 'off' });
     expect((await send('GET', '')).body.folders[a.id]).toHaveLength(1);
     expect((await send('DELETE', `/${a.id}/about.md`)).body).toEqual({ removed: 'about.md' });
@@ -379,6 +419,7 @@ describe('over HTTP', () => {
     for (const name of ['..%2F..%2F..%2Fsecret.md', '%2e%2e%2fsecret.md', '..%5Csecret.md', '%2Fetc%2Fhosts.md']) {
       expect((await send('GET', `/project/${name}`)).status, name).toBe(400);
       expect((await send('DELETE', `/project/${name}`)).status, name).toBe(400);
+      expect((await send('POST', `/project/${name}/append`, { raw: 'x' })).status, name).toBe(400);
     }
     expect((await send('GET', '/..%2F..%2F/secret.md')).status).toBe(404);
     expect((await send('POST', '/project', { name: 'x.md' }, { origin: 'http://evil.example' })).status).toBe(403);

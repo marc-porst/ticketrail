@@ -810,10 +810,10 @@ export default function App() {
             session={snapshot.workers?.folderSessions?.find((s) => s.folder === memoryFolder.id)}
             onClose={() => setMemoryOf(null)}
             onOpenCard={(id) => (setMemoryOf(null), setOpenId(id))}
-            onOpenContext={(name) => {
+            onOpenContext={(name, scope) => {
               setMemoryOf(null);
               setContextName(name);
-              setContextScope(memoryFolder.id);
+              setContextScope(scope);
             }}
           />
         </Suspense>
