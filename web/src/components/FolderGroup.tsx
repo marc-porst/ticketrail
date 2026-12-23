@@ -18,6 +18,7 @@ export function FolderGroup({
   insertBefore = false,
   compact = false,
   session,
+  onOpenMemory,
   children,
 }: {
   folder: Folder;
@@ -31,6 +32,8 @@ export function FolderGroup({
   compact?: boolean;
   /** The folder's own session, when it has one and the server reports it. */
   session?: FolderSessionState;
+  /** Show what the folder's own session remembers. */
+  onOpenMemory?: (id: string) => void;
   children: ReactNode;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: folderDropId(column, folder.id), data: { folder: folder.id, column } });
@@ -45,6 +48,7 @@ export function FolderGroup({
     // only the header is a drop target: the cards inside keep their own reorder and link zones
     <div className={cx('relative flex flex-col', compact ? 'gap-1' : 'gap-2', drag.isDragging && 'opacity-30')}>
       {insertBefore && <div className="absolute -top-1 right-0 left-0 h-0.5 rounded-full bg-sky-400" />}
+      <div className="flex items-center gap-1">
       <button
         ref={mergeRefs(setNodeRef, drag.setNodeRef)}
         {...drag.listeners}
@@ -53,7 +57,7 @@ export function FolderGroup({
         aria-expanded={!collapsed}
         aria-label={`${collapsed ? 'Expand' : 'Collapse'} folder ${folder.name}`}
         className={cx(
-          'flex touch-none items-center gap-2 rounded-lg px-2 py-1.5 text-left transition',
+          'flex min-w-0 flex-1 touch-none items-center gap-2 rounded-lg px-2 py-1.5 text-left transition',
           isOver && !insertBefore ? 'bg-sky-500/15 outline outline-sky-400' : 'hover:bg-white/[0.04]',
         )}
       >
@@ -69,7 +73,6 @@ export function FolderGroup({
         <FolderIcon className={tone.text} />
         <span className="truncate text-[12px] font-medium text-zinc-300">{folder.name}</span>
         <span className="text-[10.5px] text-zinc-600">{tasks.length}</span>
-        {folder.ownSession && <SessionMark folder={folder} session={session} />}
         {collapsed && live && <span className="size-1.5 rounded-full bg-emerald-400 pk-live" title="A card in here is in progress" />}
         {collapsed && waiting > 0 && (
           <span className="ml-auto inline-flex items-center gap-1 text-[10.5px] text-amber-300" title="Waiting for your answer">
@@ -78,6 +81,8 @@ export function FolderGroup({
           </span>
         )}
       </button>
+      {folder.ownSession && <SessionMark folder={folder} session={session} onOpen={onOpenMemory} />}
+      </div>
       {!collapsed && <div className={cx('ml-1.5 flex flex-col border-l-2 pl-2', compact ? 'gap-1' : 'gap-2', tone.rail)}>{children}</div>}
     </div>
   );
@@ -110,7 +115,7 @@ export function FolderDragFace({ folder }: { folder: Folder }) {
 }
 
 /** "Own session" marker on a folder header: a terminal glyph whose dot says what its session is doing. */
-function SessionMark({ folder, session }: { folder: Folder; session?: FolderSessionState }) {
+function SessionMark({ folder, session, onOpen }: { folder: Folder; session?: FolderSessionState; onOpen?: (id: string) => void }) {
   const status = session?.status ?? 'idle';
   const title =
     status === 'running'
@@ -118,8 +123,8 @@ function SessionMark({ folder, session }: { folder: Folder; session?: FolderSess
       : status === 'error'
         ? `${folder.name}'s own session stopped: ${session?.lastError ?? 'unknown error'}`
         : `${folder.name} runs in its own session; the board starts it when a card arrives`;
-  return (
-    <span className="inline-flex items-center gap-1 text-zinc-500" title={title} aria-label={title}>
+  const glyph = (
+    <>
       <svg viewBox="0 0 16 16" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.5">
         <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
         <path d="M4.5 6.5l2 1.5-2 1.5M8.5 10h3" strokeLinecap="round" strokeLinejoin="round" />
@@ -130,6 +135,24 @@ function SessionMark({ folder, session }: { folder: Folder; session?: FolderSess
           status === 'running' ? 'bg-emerald-400 pk-live' : status === 'error' ? 'bg-red-400' : 'bg-zinc-600',
         )}
       />
-    </span>
+    </>
+  );
+  const look = 'inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1.5 text-zinc-500';
+  if (!onOpen) {
+    return (
+      <span className={look} title={title} aria-label={title}>
+        {glyph}
+      </span>
+    );
+  }
+  return (
+    <button
+      onClick={() => onOpen(folder.id)}
+      className={cx(look, 'hover:bg-white/[0.06] hover:text-zinc-200')}
+      title={`${title}. Click to see what it remembers.`}
+      aria-label={`Memory of ${folder.name}`}
+    >
+      {glyph}
+    </button>
   );
 }

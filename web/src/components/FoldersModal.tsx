@@ -40,6 +40,7 @@ export function FoldersModal({
   onStopSession,
   contextFiles = {},
   onOpenContext,
+  onOpenMemory,
 }: {
   folders: Folder[];
   tasks: Task[];
@@ -53,6 +54,8 @@ export function FoldersModal({
   /** How many context files each folder has. */
   contextFiles?: Record<string, number>;
   onOpenContext?: (id: string) => void;
+  /** Left out where the memory cannot be opened: on another computer. */
+  onOpenMemory?: (id: string) => void;
 }) {
   const [draft, setDraft] = useState('');
   const [ownSession, setOwnSession] = useState(false);
@@ -159,16 +162,28 @@ export function FoldersModal({
                       )}
                     />
                   ))}
+                  <span className="ml-auto flex gap-1">
+                  {onOpenMemory && (
+                    <button
+                      onClick={() => onOpenMemory(folder.id)}
+                      aria-label={`Memory of ${folder.name}`}
+                      title="What Claude remembers from this folder's earlier cards"
+                      className="rounded px-1.5 py-0.5 text-[11.5px] text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
+                    >
+                      Memory
+                    </button>
+                  )}
                   {onOpenContext && (
                     <button
                       onClick={() => onOpenContext(folder.id)}
                       aria-label={`Context of ${folder.name}`}
                       title="Markdown files Claude gets with this folder's cards only"
-                      className="ml-auto rounded px-1.5 py-0.5 text-[11.5px] text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
+                      className="rounded px-1.5 py-0.5 text-[11.5px] text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
                     >
                       Context{files ? ` · ${files}` : ''}
                     </button>
                   )}
+                  </span>
                 </div>
 
                 <FolderSession

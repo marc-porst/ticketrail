@@ -20,6 +20,7 @@ export function ColumnView({
   compact = false,
   limit,
   onOpen,
+  onOpenMemory,
   onAnswer,
   onCreate,
 }: {
@@ -43,6 +44,8 @@ export function ColumnView({
   /** Show only this many unfiled cards until the rest are asked for (the Done lane). */
   limit?: number;
   onOpen: (task: Task) => void;
+  /** Show what a folder's own session remembers. */
+  onOpenMemory?: (folder: string) => void;
   /** A click on one of the options of the question a card is waiting on. */
   onAnswer?: (task: Task, question: Message, label: string) => void;
   onCreate?: (title: string) => void;
@@ -197,6 +200,7 @@ export function ColumnView({
             insertBefore={overFolderId === folder.id}
             compact={compact}
             session={folderSessions.find((x) => x.folder === folder.id)}
+            onOpenMemory={onOpenMemory}
           >
             {inFolder.map(card)}
           </FolderGroup>

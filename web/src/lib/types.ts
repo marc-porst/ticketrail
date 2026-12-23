@@ -14,6 +14,12 @@ export type {
   TaskType,
 } from '../../../src/core/task.ts';
 export type { SessionEntry } from '../../../src/core/transcript.ts';
+import type { FolderMemory as MemoryRead } from '../../../src/core/folder-memory.ts';
+export type { MemoryPage, MemoryRun } from '../../../src/core/folder-memory.ts';
+/** What the server answers for a folder's memory: what it read, and the summary being written. */
+export type FolderMemory = MemoryRead & { job: { running: boolean; error: string | null } };
+/** What a summary reads at most; the limit itself is EXCERPT_LIMIT characters on the server. */
+export const EXCERPT_TOKENS = 15_000;
 export type { SessionSnapshot } from '../../../src/server/session.ts';
 export {
   COLUMNS,

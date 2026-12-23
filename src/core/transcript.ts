@@ -36,6 +36,8 @@ export interface TranscriptRead {
   records: any[];
   /** Byte offset to resume from: just past the last complete line read. */
   next: number;
+  /** Byte offset of the first complete line read. */
+  first: number;
   /** True when the range was longer than maxBytes and its start was skipped. */
   clipped: boolean;
 }
@@ -64,10 +66,10 @@ export function readTranscript(
   try {
     size = fs.statSync(file).size;
   } catch {
-    return { records: [], next: from, clipped: false };
+    return { records: [], next: from, first: from, clipped: false };
   }
   const end = Math.min(to ?? size, size);
-  if (end <= from) return { records: [], next: from, clipped: false };
+  if (end <= from) return { records: [], next: from, first: from, clipped: false };
 
   const start = Math.max(from, end - maxBytes);
   const clipped = start > from;
@@ -81,13 +83,13 @@ export function readTranscript(
       fs.closeSync(fd);
     }
   } catch {
-    return { records: [], next: from, clipped: false };
+    return { records: [], next: from, first: from, clipped: false };
   }
 
   // Starting mid-file cuts the first line in half; it is never valid JSON.
   const first = clipped ? buf.indexOf(0x0a) + 1 : 0;
   const last = buf.lastIndexOf(0x0a);
-  if (last < first) return { records: [], next: clipped ? start : from, clipped };
+  if (last < first) return { records: [], next: clipped ? start : from, first: start, clipped };
 
   const records: any[] = [];
   let offset = start + first;
@@ -103,7 +105,7 @@ export function readTranscript(
       /* something we do not understand */
     }
   }
-  return { records, next: start + last + 1, clipped };
+  return { records, next: start + last + 1, first: start + first, clipped };
 }
 
 function oneLine(text: string, max = MAX_SUMMARY): string {
@@ -270,6 +272,8 @@ export function subagentDir(transcript: string): string {
 export class SessionReader {
   /** The main transcript's offset to resume from. */
   next: number;
+  /** Where the last read began: past `from` when it was clipped. */
+  first: number;
   /** Some of the run's start was not read. */
   clipped = false;
   private readonly names = new Map<string, string>();
@@ -287,6 +291,7 @@ export class SessionReader {
     private readonly maxBytes = MAX_READ_BYTES,
   ) {
     this.next = from;
+    this.first = from;
   }
 
   /** Everything new since the last read, up to `to` in the main transcript (or its end). */
@@ -294,6 +299,7 @@ export class SessionReader {
     const main = readTranscript(this.transcript, this.next, to, this.maxBytes);
     if (main.clipped) this.clipped = true;
     this.next = main.next;
+    this.first = main.first;
     const out = this.track(toSessionEntries(main.records, { root: this.root, names: this.names }));
     if (this.calls.size) out.push(...this.readAgents());
     return out;

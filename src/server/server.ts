@@ -2,7 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store, type BoardConfig } from '../core/store.ts';
+import { refuse, Store, type BoardConfig } from '../core/store.ts';
 import {
   addProject,
   describeProject,
@@ -26,6 +26,8 @@ import { COLUMNS, COLUMN_HINTS, COLUMN_LABELS, isColumn, isTaskType, stopMessage
 import { displayName, mimeForExtension } from '../core/files.ts';
 import { Router, readJsonBody, sendJson, type Ctx, type Handler } from './http.ts';
 import { SseHub } from './sse.ts';
+import { readMemory, readMemoryRun } from '../core/folder-memory.ts';
+import { MemoryRunner, type MemoryRunnerOptions } from './memory-runner.ts';
 import { sendSavedSession, sendSession, streamSession } from './session.ts';
 import { streamToFile } from './upload.ts';
 import { resolveWebRoot, serveStatic } from './static.ts';
@@ -107,6 +109,11 @@ function refuseRemoteChat(res: ServerResponse): void {
   sendJson(res, 403, { error: 'Chat answers run Claude Code on the machine serving the board. Ask from a browser there.' });
 }
 
+/** A folder's memory holds whatever its session read, so it stays on this machine. */
+function localOnly(req: IncomingMessage): void {
+  if (!isLoopback(req)) throw refuse(403, "A folder's memory can only be opened in a browser on the machine serving the board.");
+}
+
 function refuseRemoteSession(res: ServerResponse): void {
   sendJson(res, 403, {
     error: 'A folder session runs Claude Code on the machine serving the board. Turn it on from a browser on that machine.',
@@ -130,7 +137,7 @@ function refuseGrant(res: ServerResponse): void {
 
 export async function startServer(
   store: Store,
-  options: { port?: number; host?: string; folderRunner?: FolderRunnerOptions | false; chat?: ChatRunnerOptions } = {},
+  options: { port?: number; host?: string; folderRunner?: FolderRunnerOptions | false; chat?: ChatRunnerOptions; memory?: MemoryRunnerOptions } = {},
 ): Promise<ServerHandle> {
   const config = store.config();
   const port = options.port ?? config.port;
@@ -146,6 +153,8 @@ export async function startServer(
   const runners = new Map<string, FolderRunner>();
   /** One chat runner per board, made when somebody first writes in a chat. */
   const chats = new Map<string, ChatRunner>();
+  /** One per board, made when somebody first opens a folder's memory. */
+  const memories = new Map<string, MemoryRunner>();
   const tickTimers = new Map<string, NodeJS.Timeout>();
 
   const runnerFor = (id: string, target: Store): FolderRunner | null => {
@@ -178,6 +187,13 @@ export async function startServer(
       chats.set(id, chat);
     }
     return chat;
+  };
+
+  const memoryFor = (target: Store): MemoryRunner => {
+    const id = projectId(target.root);
+    const runner = memories.get(id) ?? new MemoryRunner(target, options.memory);
+    memories.set(id, runner);
+    return runner;
   };
 
   /** `chatLocal`: whether a message from this browser gets a direct answer, which runs Claude on this machine. */
@@ -491,6 +507,41 @@ export async function startServer(
   router.delete(
     '/api/projects/:pid/folders/:fid',
     board((s, { res, params }) => sendJson(res, 200, s.deleteFolder(params.fid))),
+  );
+
+  // What a folder's own session remembers. The browser names a folder and a run, never a file.
+  router.get(
+    '/api/projects/:pid/folders/:fid/memory',
+    board(async (s, { req, res, params }) => {
+      localOnly(req);
+      // the job first: one that ends meanwhile has its summary in what is read next
+      const job = memoryFor(s).job(params.fid);
+      sendJson(res, 200, { ...(await readMemory(s, params.fid)), job });
+    }),
+  );
+  router.get(
+    '/api/projects/:pid/folders/:fid/memory/runs/:run',
+    board(async (s, { req, res, url, params }) => {
+      localOnly(req);
+      const before = url.searchParams.get('before');
+      if (before !== null && !/^\d{1,15}$/.test(before)) return sendJson(res, 400, { error: '"before" must be a number' });
+      sendJson(res, 200, await readMemoryRun(s, params.fid, params.run, before === null ? null : Number(before)));
+    }),
+  );
+  router.post(
+    '/api/projects/:pid/folders/:fid/memory/summary',
+    board(async (s, { req, res, params }) => {
+      localOnly(req);
+      await memoryFor(s).start(params.fid);
+      sendJson(res, 202, memoryFor(s).job(params.fid));
+    }),
+  );
+  router.delete(
+    '/api/projects/:pid/folders/:fid/memory/summary',
+    board((s, { req, res, params }) => {
+      localOnly(req);
+      sendJson(res, 200, { stopped: memoryFor(s).stop(params.fid) });
+    }),
   );
 
   // Context files: the project's CLAUDE.md and .ticketrail/context/. `:scope` is
@@ -881,9 +932,10 @@ export async function startServer(
     for (const timer of tickTimers.values()) clearTimeout(timer);
     tickTimers.clear();
     // stop folder sessions first: their cards go back to their lanes while the board is still there
-    await Promise.all([...runners.values(), ...chats.values()].map((r) => r.close()));
+    await Promise.all([...runners.values(), ...chats.values(), ...memories.values()].map((r) => r.close()));
     runners.clear();
     chats.clear();
+    memories.clear();
     for (const watcher of watchers.values()) await watcher.stop();
     watchers.clear();
     for (const poll of presencePolls.values()) clearInterval(poll);

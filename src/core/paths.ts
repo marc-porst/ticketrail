@@ -34,6 +34,8 @@ export interface Paths {
   /** The user's context files: `project/` and `folders/<id>/`. */
   context: string;
   contextSettings: string;
+  /** Summaries of what folder sessions know, `<folder>.json`. Never committed. */
+  folderMemory: string;
   boardLock: string;
   serverInfo: string;
 }
@@ -53,6 +55,7 @@ export function pathsFor(root: string): Paths {
     folders: path.join(data, 'folders.json'),
     context: path.join(data, 'context'),
     contextSettings: path.join(data, 'context', 'settings.json'),
+    folderMemory: path.join(data, '.runtime', 'folder-memory'),
     boardLock: path.join(data, '.locks', 'board.lock'),
     serverInfo: path.join(data, '.runtime', 'server.json'),
   };

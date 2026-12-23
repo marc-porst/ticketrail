@@ -608,6 +608,27 @@ separately and lasts across cards until you press **Reset session**. Rules belon
 makes the folder forget everything: its next card starts a fresh conversation. That's useful when
 the folder's history gets long, because every card re-reads it.
 
+**Seeing what it remembers.** Click the terminal symbol next to the folder's name on the board, or **Memory** in the
+folder's row under **Folders**. Looking costs no tokens and changes nothing in the session.
+
+| Part | What it shows |
+|---|---|
+| **What Claude knows** | The cards Claude remembers in full. When a conversation gets too long, Claude Code replaces its older part with a summary: you can read it here, and see which cards Claude knows only through it. |
+| **History** | Every run in the session, by card, newest first. A run is read when you open it; **Load earlier** goes further back. |
+| **Project memory** | Notes Claude Code keeps by itself for the whole project, read-only. Only there if it has any. |
+
+At the top you see roughly how many tokens the session holds, which helps to decide about a reset.
+
+**Write a summary** has Claude write down what the session knows: decisions, important files, open points and what
+you prefer. It is a separate short Claude run on your account, only when you click. It reads an excerpt
+of up to about 15,000 tokens, has no tools, and leaves the folder's session alone, even while that is working. The
+summary is kept with its date, and marked once Claude has worked on. **Save as context file** turns it, or
+the part you selected, into a new [context file](#context-files) of the folder. Do that before a **Reset session**
+to keep what matters: a reset also removes the summary.
+
+The view only works in a browser on the machine serving the board. After a reset, or once Claude Code
+has cleaned up the session, what is left of its runs is in the **Session** tab of the cards.
+
 **Switching it off.** Untick **Own session** whenever you like. If the folder's Claude is in the
 middle of a card, it finishes that card and takes no more. The folder's other cards go
 to your normal `/ticketrail-work` worker again.
@@ -1298,6 +1319,9 @@ only from inside `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), whatev
 claims. Tool output can include anything a command printed, secrets included, so `ticketrail init`
 adds `.ticketrail/sessions/` to `.gitignore`. Clear a card's session, or turn the settings above
 off, if that matters for a project.
+
+A [folder's memory](#a-folder-with-its-own-session-no-terminal-needed-) is shown only to a browser on the same machine, and
+only for a session started in this project. Its summary stays in `.ticketrail/.runtime/`, which is not committed.
 
 ## The CLI
 
