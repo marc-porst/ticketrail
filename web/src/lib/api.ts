@@ -1,4 +1,4 @@
-import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, Folder, FolderColor, FolderPermissionMode, BoardMessage, Mode, NotificationSettings, ImportResult, RepoScan, RuleList, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
+import type { Agent, AgentSummary, Attachment, BoardSnapshot, Column, ContextDoc, ContextListing, ContextMode, Folder, FolderColor, FolderPermissionMode, BoardMessage, Mode, NotificationSettings, ImportResult, RepoScan, RuleList, Skill, SkillSummary, Task, TaskType, WorkerPresence } from './types.ts';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -198,6 +198,27 @@ export function apiFor(projectId: string) {
   /** A chat message; with `answers`, the reply to that question, and the options picked on it. */
   reply: (id: string, text: string, answer?: { answers: string; choices?: string[] }) =>
     request<Task>(`${base}/tasks/${id}/messages`, { method: 'POST', body: JSON.stringify({ text, ...answer }) }),
+
+  /** The context files of the project and of every folder. `scope` is "project" or a folder id. */
+  context: () => request<ContextListing>(`${base}/context`),
+
+  contextFile: (scope: string, name: string) => request<ContextDoc>(`${base}/context/${scope}/${encodeURIComponent(name)}`),
+
+  createContext: (scope: string, name: string, raw = '') =>
+    request<ContextDoc>(`${base}/context/${scope}`, { method: 'POST', body: JSON.stringify({ name, raw }) }),
+
+  /** `version` is the one the editor loaded; a 409 means the file moved on. */
+  saveContext: (scope: string, name: string, raw: string, version: string, force = false) =>
+    request<ContextDoc>(`${base}/context/${scope}/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ raw, version, force }),
+    }),
+
+  changeContext: (scope: string, name: string, changes: { name?: string; mode?: ContextMode }) =>
+    request<ContextDoc>(`${base}/context/${scope}/${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify(changes) }),
+
+  deleteContext: (scope: string, name: string) =>
+    request<{ removed: string }>(`${base}/context/${scope}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
   skills: () => request<SkillSummary[]>(`${base}/skills`),
 

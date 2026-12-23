@@ -31,6 +31,9 @@ export interface Paths {
   workers: string;
   config: string;
   folders: string;
+  /** The user's context files: `project/` and `folders/<id>/`. */
+  context: string;
+  contextSettings: string;
   boardLock: string;
   serverInfo: string;
 }
@@ -48,6 +51,8 @@ export function pathsFor(root: string): Paths {
     workers: path.join(data, '.runtime', 'workers'),
     config: path.join(data, 'config.json'),
     folders: path.join(data, 'folders.json'),
+    context: path.join(data, 'context'),
+    contextSettings: path.join(data, 'context', 'settings.json'),
     boardLock: path.join(data, '.locks', 'board.lock'),
     serverInfo: path.join(data, '.runtime', 'server.json'),
   };

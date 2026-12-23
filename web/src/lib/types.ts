@@ -50,6 +50,22 @@ export { canUndo, undoProblem } from '../../../src/core/chat-action.ts';
 export type { BoardMessage, CardIdea } from '../../../src/core/board-chat.ts';
 export type { ChatState } from '../../../src/server/chat-runner.ts';
 export type { Skill, SkillSummary } from '../../../src/core/skills.ts';
+export type { ContextDoc, ContextListing, ContextMode, ContextSummary } from '../../../src/core/context-rules.ts';
+export {
+  CLAUDE_MD,
+  CLAUDE_MD_LINES,
+  CONTEXT_TOKENS_WARN,
+  PROJECT_SCOPE,
+  contextNameFrom,
+  estimateTokens,
+  hasHints,
+  isContextName,
+  sameName,
+  textForClaude,
+  tokensPerCard,
+  withoutHints,
+} from '../../../src/core/context-rules.ts';
+export { CONTEXT_TEMPLATES } from '../../../src/core/context-templates.ts';
 export type { Agent, AgentSummary } from '../../../src/core/agents.ts';
 export { AGENT_TEMPLATES } from '../../../src/core/agent-templates.ts';
 export type { ImportResult, RepoScan, RepoSkill } from '../../../src/core/skill-import.ts';

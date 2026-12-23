@@ -8,6 +8,7 @@ import {
   addCommand,
   agentsCommand,
   assignCommand,
+  contextCommand,
   sendCommand,
   deriveCommand,
   fileCommand,
@@ -54,6 +55,7 @@ Working the board (this is what /ticketrail-work uses):
   done <id> --file <summary.md>    store the result, move to Done
   fail <id> "reason"               stop and hand the card back to the user
   files <id>                       the card's attachments, with paths to open  -> JSON
+  context <id>                     the user's context files that apply to this card, in full
   attach <id> <file>...            attach a file to the card
   detach <id> <fileId>             remove an attachment
 
@@ -87,7 +89,7 @@ false in .ticketrail/config.json to record nothing.
 `;
 
 /** Commands a worker runs on the card it holds. */
-const WORKER_COMMANDS = new Set(['check', 'log', 'ask', 'plan', 'done', 'fail', 'attach', 'files', 'detach', 'show']);
+const WORKER_COMMANDS = new Set(['check', 'log', 'ask', 'plan', 'done', 'fail', 'attach', 'files', 'detach', 'show', 'context']);
 
 async function main(): Promise<void> {
   const [, , command = 'help', ...rest] = process.argv;
@@ -132,6 +134,7 @@ async function main(): Promise<void> {
     case 'attach': return attachCommand(store, args, positional);
     case 'files': return filesCommand(store, positional);
     case 'detach': return detachCommand(store, positional);
+    case 'context': return contextCommand(store, positional);
     case 'add': return addCommand(store, args, positional);
     case 'list': return listCommand(store, args);
     case 'show': return showCommand(store, positional);

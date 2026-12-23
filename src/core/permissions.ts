@@ -130,12 +130,18 @@ export function rightsKey(folder: FolderRights): string {
 /**
  * The `permissions` settings a folder's session starts with. On top of the
  * user's lists, it may never edit the file its own rights are in, and always
- * asks before it changes the project's Claude settings.
+ * asks before it changes the project's Claude settings or the context files,
+ * which steer every later card.
  */
 export function sessionPermissions(folder: FolderRights, root: string, foldersFile: string): FolderRules {
   return {
     allow: [...new Set([...folder.rules.allow, ...folder.sessionRules])],
-    ask: [...folder.rules.ask, `Edit(${filesUnder(root, '.claude/settings.json')})`, `Edit(${filesUnder(root, '.claude/settings.local.json')})`],
+    ask: [
+      ...folder.rules.ask,
+      `Edit(${filesUnder(root, '.claude/settings.json')})`,
+      `Edit(${filesUnder(root, '.claude/settings.local.json')})`,
+      `Edit(${filesUnder(foldersFile.replace(/[\\/][^\\/]*$/, ''), 'context/**')})`,
+    ],
     deny: [...folder.rules.deny, `Edit(${filesUnder(foldersFile, '').replace(/\/$/, '')})`],
   };
 }

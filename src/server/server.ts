@@ -19,6 +19,7 @@ import { chooseFolder } from './folder-dialog.ts';
 import { BoardWatcher, type BoardEvent } from '../core/watch.ts';
 import { workerPresence } from '../core/presence.ts';
 import { createAgent, deleteAgent, listAgents, readAgent, writeAgent } from '../core/agents.ts';
+import { changeContext, createContext, deleteContext, listContext, readContext, writeContext } from '../core/context.ts';
 import { createSkill, deleteSkill, deleteSkills, listSkills, readSkill, writeSkill } from '../core/skills.ts';
 import { forgetScans, importSkills, scanRepo } from '../core/skill-import.ts';
 import { COLUMNS, COLUMN_HINTS, COLUMN_LABELS, isColumn, isTaskType, stopMessage, TASK_TYPES } from '../core/task.ts';
@@ -490,6 +491,44 @@ export async function startServer(
   router.delete(
     '/api/projects/:pid/folders/:fid',
     board((s, { res, params }) => sendJson(res, 200, s.deleteFolder(params.fid))),
+  );
+
+  // Context files: the project's CLAUDE.md and .ticketrail/context/. `:scope` is
+  // "project" or a folder id. Like skills, not watched.
+  router.get('/api/projects/:pid/context', board((s, { res }) => sendJson(res, 200, listContext(s))));
+
+  router.post(
+    '/api/projects/:pid/context/:scope',
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, createContext(s, params.scope, { name: body.name, raw: body.raw }));
+    }),
+  );
+
+  router.get(
+    '/api/projects/:pid/context/:scope/:name',
+    board((s, { res, params }) => sendJson(res, 200, readContext(s, params.scope, params.name))),
+  );
+
+  router.put(
+    '/api/projects/:pid/context/:scope/:name',
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, writeContext(s, params.scope, params.name, body.raw, body.version, body.force === true));
+    }),
+  );
+
+  router.patch(
+    '/api/projects/:pid/context/:scope/:name',
+    board(async (s, { req, res, params }) => {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, changeContext(s, params.scope, params.name, { name: body.name, mode: body.mode }));
+    }),
+  );
+
+  router.delete(
+    '/api/projects/:pid/context/:scope/:name',
+    board((s, { res, params }) => sendJson(res, 200, deleteContext(s, params.scope, params.name))),
   );
 
   // Skills: the project's .claude/skills/<name>/SKILL.md. Not watched; the

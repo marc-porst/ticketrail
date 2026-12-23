@@ -138,7 +138,7 @@ export function readSkill(root: string, name: string): Skill {
   return summarize(name, dir, linked, fs.readFileSync(path.join(dir, SKILL_FILE), 'utf8'));
 }
 
-function writeAtomic(file: string, text: string): void {
+export function writeAtomic(file: string, text: string): void {
   const tmp = path.join(path.dirname(file), `.tmp-${path.basename(file)}-${process.pid}-${Date.now()}`);
   fs.writeFileSync(tmp, text, 'utf8');
   fs.renameSync(tmp, file);
