@@ -1,6 +1,6 @@
 import type { Task } from './types.ts';
 
-/** A card's box in the relations view, in canvas pixels. */
+/** A card's box on the map of links, in canvas pixels. */
 export const NODE_W = 210;
 export const NODE_H = 64;
 const GAP_X = 110;
@@ -209,6 +209,18 @@ export function placeMissing(tasks: Task[], saved: Positions, width = 1100): Pos
     positions[t.id] = { x: MARGIN + (i % perRow) * (NODE_W + GAP_Y), y: bottom + Math.floor(i / perRow) * (NODE_H + GAP_Y) };
   });
   return positions;
+}
+
+/**
+ * Bring `tasks` onto a map that shows `current`. Cards on it stay; the others
+ * take their saved spot, unless a card has come to lie there in the meantime.
+ */
+export function reveal(tasks: Task[], current: Positions, saved: Positions, width?: number): Positions {
+  const onMap = Object.values(current);
+  const free = (p: Point) => !onMap.some((q) => Math.abs(p.x - q.x) < NODE_W && Math.abs(p.y - q.y) < NODE_H);
+  const spots: Positions = { ...current };
+  for (const [id, p] of Object.entries(saved)) if (!current[id] && free(p)) spots[id] = p;
+  return placeMissing(tasks, spots, width);
 }
 
 /** Where the line from the centre of `a` towards the centre of `b` leaves box `a`. */

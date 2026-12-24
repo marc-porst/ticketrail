@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ACCENT, cx } from '../lib/ui.ts';
-import { COLUMN_LABELS, TYPE_LABELS, type Task } from '../lib/types.ts';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { ACCENT, FOLDER_TONE, cx } from '../lib/ui.ts';
+import { COLUMN_LABELS, effectiveFolder, type Folder, type Task } from '../lib/types.ts';
 import {
   NODE_H,
   NODE_W,
@@ -9,6 +10,7 @@ import {
   arrow,
   loadPositions,
   placeMissing,
+  reveal,
   savePositions,
   fitZoom,
   tidyLayout,
@@ -31,40 +33,53 @@ type Gesture =
   | { kind: 'link'; from: string; at: Point; over: string | null };
 
 /**
- * Every card on the board and the arrows between them. Cards can be dragged
- * around, a line drawn from one card's handle to another links them, an arrow
- * can be removed with its trash button, and Tidy up lays it all out again. A clicked card opens in a
- * panel on the right, so the map stays where it is. Where the cards sit is
- * remembered in this browser; the links themselves are the cards' own.
+ * The linked cards and the arrows between them, or every card. Cards can be
+ * dragged around, a line drawn from one card's handle to another links them, an
+ * arrow can be removed with its trash button, and Tidy up lays it all out again.
+ * Where the cards sit is remembered in this browser; the links themselves are
+ * the cards' own.
  */
-export function RelationsModal({
+export function LinksMap({
   projectId,
-  tasks,
-  onClose,
+  tasks: board,
+  folders = [],
+  tools,
+  escape,
+  openCard = null,
   onOpenCard,
-  renderCard,
   onCreate,
   onLink,
   onUnlink,
 }: {
   projectId: string;
+  /** Every card of the board. */
   tasks: Task[];
-  onClose: () => void;
-  /** Without `renderCard`: what a click on a card does instead of opening the side panel. */
-  onOpenCard?: (id: string) => void;
-  /**
-   * The card's detail for the side panel; `close` empties the panel and
-   * `open` switches it to another card (a related card clicked inside it).
-   */
-  renderCard?: (id: string, close: () => void, open: (id: string) => void) => ReactNode;
+  folders?: Folder[];
+  /** Where the map's buttons go: the header of the view around it. */
+  tools: HTMLElement | null;
+  /** Set to what Esc does here first; it returns false when there is nothing to leave. */
+  escape: RefObject<(() => boolean) | null>;
+  /** The card shown beside the map. */
+  openCard?: string | null;
+  onOpenCard: (id: string) => void;
   /** Create a card in Backlog; resolves to it, or null when that failed. Without it, cards cannot be made here. */
   onCreate?: (title: string) => Promise<Task | null>;
   /** Make `from` read `to` as context. Resolves to an error message when it cannot. */
   onLink: (from: string, to: string) => string | null;
   onUnlink: (from: string, to: string) => void;
 }) {
+  /** With no link yet there would be nothing to see, and nothing to draw the first one from. */
+  const [all, setAll] = useState(() => !edgesOf(board).length);
+  /** Cards that lost their last link here, or were made here: they stay until the user asks for less. */
+  const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
+  const linkedIds = useMemo(() => new Set(edgesOf(board).flatMap((e) => [e.from, e.to])), [board]);
+  const tasks = useMemo(
+    () => (all ? board : board.filter((t) => linkedIds.has(t.id) || kept.has(t.id))),
+    [board, all, linkedIds, kept],
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const [positions, setPositions] = useState<Positions>(() => placeMissing(tasks, loadPositions(projectId)));
+  const save = (next: Positions) => savePositions(projectId, { ...loadPositions(projectId), ...next });
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [hoverNode, setHoverNode] = useState<string | null>(null);
   const [hoverEdge, setHoverEdge] = useState<string | null>(null);
@@ -88,13 +103,7 @@ export function RelationsModal({
     if (hideTimer.current) window.clearTimeout(hideTimer.current);
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
-  /** The card shown in the side panel. */
-  const [openCard, setOpenCard] = useState<string | null>(null);
-  const open = useCallback(
-    (id: string) => (renderCard ? setOpenCard(id) : onOpenCard?.(id)),
-    [renderCard, onOpenCard],
-  );
-  const closeCard = useCallback(() => setOpenCard(null), []);
+  const open = onOpenCard;
   const [tidying, setTidying] = useState(false);
   /** The card moved last stays on top, so a card dropped onto another is not hidden under it. */
   const [front, setFront] = useState<string | null>(null);
@@ -106,34 +115,25 @@ export function RelationsModal({
   /** Where cards made here go, until they arrive from the board. */
   const placed = useRef<Positions>({});
 
-  // cards added or removed while the view is open
+  // cards added or removed while the view is open, or shown on request
   useEffect(() => {
     setPositions((current) => {
-      const next = placeMissing(tasks, { ...current, ...placed.current }, scroller.current?.clientWidth);
+      const next = reveal(tasks, { ...current, ...placed.current }, loadPositions(projectId), scroller.current?.clientWidth);
       for (const t of tasks) delete placed.current[t.id];
       const same =
         Object.keys(next).length === Object.keys(current).length && tasks.every((t) => current[t.id] === next[t.id]);
       return same ? current : next;
     });
-  }, [tasks]);
+  }, [tasks, projectId]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      // innermost first: a link being drawn, a card being named, the side panel, then the view itself
-      if (gesture) setGesture(null);
-      else if (draft) setDraft(null);
-      else if (openCard) setOpenCard(null);
-      else onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, gesture, openCard, draft]);
-
-  // a card deleted while it is open in the panel
-  useEffect(() => {
-    if (openCard && !tasks.some((t) => t.id === openCard)) setOpenCard(null);
-  }, [tasks, openCard]);
+  escape.current = () => {
+    // innermost first: a link being drawn, a card being named
+    if (gesture) setGesture(null);
+    else if (draft) setDraft(null);
+    else return false;
+    return true;
+  };
+  useEffect(() => () => void (escape.current = null), [escape]);
 
   const edges = useMemo(() => edgesOf(tasks), [tasks]);
   // a removed link takes its trash button with it, even with the pointer still on the spot
@@ -186,6 +186,21 @@ export function RelationsModal({
     }
     fit();
   }, []);
+
+  const showAll = (next: boolean) => {
+    setKept(new Set());
+    setAll(next);
+    const box = scroller.current;
+    const cards = next ? board : board.filter((t) => linkedIds.has(t.id));
+    const saved = loadPositions(projectId);
+    // nothing arranged by hand: use the window as well as it goes
+    const laid =
+      !Object.keys(saved).length && box?.clientWidth && box.clientHeight
+        ? tidyToFit(cards, box.clientWidth, box.clientHeight)
+        : reveal(cards, positions, saved, box?.clientWidth);
+    setPositions(laid);
+    fit(laid);
+  };
   // Ctrl/⌘ + scroll zooms, the way maps do; plain scrolling still scrolls
   useEffect(() => {
     const box = scroller.current;
@@ -201,7 +216,7 @@ export function RelationsModal({
 
   const keep = (next: Positions) => {
     setPositions(next);
-    savePositions(projectId, next);
+    save(next);
   };
 
   const tidy = () => {
@@ -235,7 +250,7 @@ export function RelationsModal({
     const onUp = () => {
       if (gesture.kind === 'move') {
         if (gesture.moved) {
-          setPositions((p) => (savePositions(projectId, p), p));
+          setPositions((p) => (save(p), p));
           setFront(gesture.id);
         }
         else open(gesture.id);
@@ -263,10 +278,11 @@ export function RelationsModal({
     if (!at || !onCreate || !title.trim()) return;
     const task = await onCreate(title.trim());
     if (!task) return;
+    setKept((k) => new Set(k).add(task.id));
     placed.current[task.id] = at.at;
     setPositions((p) => {
       const next = { ...p, [task.id]: at.at };
-      savePositions(projectId, next);
+      save(next);
       return next;
     });
     setFront(task.id);
@@ -305,6 +321,11 @@ export function RelationsModal({
     return { d: `M${start.x} ${start.y} L${end.x} ${end.y}`, mid };
   };
 
+  const folderOf = useMemo(() => {
+    const byFolder = new Map(folders.map((f) => [f.id, f]));
+    return (t: Task) => byFolder.get(effectiveFolder(t, folders) ?? '') ?? null;
+  }, [folders]);
+
   const lit = (e: Edge) => hoverNode !== null && (e.from === hoverNode || e.to === hoverNode);
   const linked = useMemo(() => {
     if (!hoverNode) return null;
@@ -314,17 +335,14 @@ export function RelationsModal({
   }, [hoverNode, edges]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-label="Relations">
-      <div className="pk-scrim absolute inset-0" onClick={onClose} />
-
-      <div className="relative flex h-[88vh] w-full max-w-[1400px] flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[var(--color-surface-1)] pk-panel">
-        <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--color-line)] px-5 py-3.5">
-          <h2 className="text-[15px] font-semibold tracking-tight text-zinc-100">Relations</h2>
-          <p className="hidden text-[11px] text-zinc-600 md:block">
-            Double-click empty space for a new card · drag a card to move it · drag from its <span className="text-sky-300">●</span> onto another card to link them ·
-            hover a link and click its trash button to remove it · click a card to open it on the right
-          </p>
-          <div className="ml-auto flex items-center gap-3">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {tools &&
+        createPortal(
+          <>
+            <span className="text-[12px] text-zinc-500">
+              {all ? `All ${board.length} cards` : `${linkedIds.size} linked ${linkedIds.size === 1 ? 'card' : 'cards'}`}
+            </span>
+            <span className="flex-1" />
             <Legend />
             <div className="flex items-center rounded-lg border border-white/[0.08]" role="group" aria-label="Zoom">
               <button
@@ -352,6 +370,13 @@ export function RelationsModal({
                 +
               </button>
             </div>
+            <button
+              onClick={() => showAll(!all)}
+              title={all ? undefined : 'Shows the cards without links too, to draw new ones'}
+              className="pk-press rounded-lg border border-white/[0.08] px-3 py-1.5 text-[12px] font-medium text-zinc-200 transition hover:bg-white/[0.06]"
+            >
+              {all ? 'Linked cards only' : 'Show all cards'}
+            </button>
             {onCreate && (
               <button
                 onClick={() => setDraft({ at: visibleSpot(), linkFrom: null })}
@@ -366,13 +391,9 @@ export function RelationsModal({
             >
               Tidy up
             </button>
-            <button onClick={onClose} className="rounded-md p-1 text-zinc-500 hover:bg-white/5 hover:text-zinc-200" aria-label="Close">
-              <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-              </svg>
-            </button>
-          </div>
-        </header>
+          </>,
+          tools,
+        )}
 
         {notice && (
           <div className="flex items-start gap-3 border-b border-amber-900/40 bg-amber-950/30 px-5 py-2 text-[12px] text-amber-200">
@@ -383,7 +404,6 @@ export function RelationsModal({
           </div>
         )}
 
-        <div className="flex min-h-0 flex-1">
         <div
           ref={scroller}
           className={cx('relative min-w-0 flex-1 overflow-auto', gesture && 'select-none')}
@@ -394,7 +414,9 @@ export function RelationsModal({
             setDraft({ at: { x: Math.max(0, at.x - NODE_W / 2), y: Math.max(0, at.y - NODE_H / 2) }, linkFrom: null });
           }}
         >
-          {!tasks.length && <p className="p-6 text-sm text-zinc-600 italic">No cards on this board yet.</p>}
+          {!tasks.length && (
+            <p className="p-6 text-sm text-zinc-600 italic">{board.length ? 'No linked cards. Show all cards to draw a link.' : 'No cards on this board yet.'}</p>
+          )}
           {/* the scaled map, inside a box of its scaled size so scrolling matches what is drawn */}
           <div className="relative" style={{ width: Math.max(size.width, 100) * zoom, height: Math.max(size.height, 100) * zoom }}>
           {draft && (
@@ -485,6 +507,7 @@ export function RelationsModal({
                     setTrashFor(null);
                     setHoverEdge(null);
                     setRemoving((r) => new Set(r).add(trashFor));
+                    setKept((k) => new Set(k).add(from).add(to));
                     onUnlink(from, to);
                   }}
                   aria-label={`Remove the link from #${byId.get(from)?.number} to #${byId.get(to)?.number}`}
@@ -503,6 +526,7 @@ export function RelationsModal({
               const p = positions[task.id];
               if (!p) return null;
               const accent = ACCENT[task.column];
+              const folder = folderOf(task);
               const dragging = gesture?.kind === 'move' && gesture.id === task.id && gesture.moved;
               const target = gesture?.kind === 'link' && gesture.over === task.id;
               return (
@@ -530,16 +554,16 @@ export function RelationsModal({
                         ? 'border-sky-400/70 ring-1 ring-sky-400/40'
                         : 'border-white/[0.08] hover:border-white/[0.16]',
                     tidying && !dragging && 'transition-[left,top] duration-300 ease-out',
-                    linked && !linked.has(task.id) && 'opacity-40',
-                    task.column === 'done' && 'opacity-80',
+                    linked && !linked.has(task.id) ? 'opacity-30' : task.column === 'done' && 'opacity-80',
                   )}
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H }}
                 >
+                  {folder && <span aria-hidden="true" className={cx('absolute inset-y-2 left-0 w-[3px] rounded-r-full', FOLDER_TONE[folder.color].dot)} />}
                   <span className="flex items-center gap-1.5 text-[10px] text-zinc-500">
+                    {folder && <span className={cx('min-w-0 truncate', FOLDER_TONE[folder.color].text)}>{folder.name}</span>}
                     <span className={cx('size-1.5 shrink-0 rounded-full', accent.dot)} />
-                    <span className={accent.text}>{COLUMN_LABELS[task.column]}</span>
-                    {task.type && <span>· {TYPE_LABELS[task.type]}</span>}
-                    <span className="ml-auto font-mono text-zinc-600">#{task.number}</span>
+                    <span className={cx('shrink-0', accent.text)}>{COLUMN_LABELS[task.column]}</span>
+                    <span className="ml-auto shrink-0 font-mono text-zinc-600">#{task.number}</span>
                   </span>
                   <span className="line-clamp-2 text-[12px] leading-snug text-zinc-200">{task.title}</span>
 
@@ -566,13 +590,10 @@ export function RelationsModal({
           </div>
         </div>
 
-        {openCard && renderCard && (
-          <div className="pk-drawer w-[min(560px,48%)] shrink-0 border-l border-white/[0.07]">
-            {renderCard(openCard, closeCard, setOpenCard)}
-          </div>
-        )}
-        </div>
-      </div>
+      <p className="border-t border-[var(--color-line)] px-5 py-2 text-[11px] text-zinc-600">
+        Hover a card to see its links · drag from its <span className="text-sky-300">●</span> onto another card to link them · hover a link to
+        remove it · double-click empty space for a new card
+      </p>
     </div>
   );
 }

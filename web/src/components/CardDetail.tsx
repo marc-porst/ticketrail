@@ -112,7 +112,7 @@ export function CardDetail({
   /** Named workers waiting on this board right now, offered in the worker picker. */
   workers?: WaitingWorker[];
   /**
-   * Render as a panel inside another view (the Relations map) rather than as
+   * Render as a panel inside another view (the Sessions view) rather than as
    * the drawer over the board. The host then owns Esc and the backdrop.
    */
   embedded?: boolean;

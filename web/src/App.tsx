@@ -46,6 +46,7 @@ import {
 import { FolderDragFace } from './components/FolderGroup.tsx';
 import { cx, labelTone } from './lib/ui.ts';
 import { matchesSearch, searchTerms } from './lib/search.ts';
+import { folderRows, otherSessions, runningCount } from './lib/sessions.ts';
 import { MAX_RELATED, needsUser, type Column, type AgentSummary, type ContextListing, type NotificationSettings, type SkillSummary, type Task } from './lib/types.ts';
 
 // The skills view brings a syntax highlighter; load it only when it is opened.
@@ -53,7 +54,7 @@ const SkillsModal = lazyView(() => import('./components/SkillsModal.tsx').then((
 const AgentsModal = lazyView(() => import('./components/AgentsModal.tsx').then((m) => m.AgentsModal));
 const FolderMemory = lazyView(() => import('./components/FolderMemory.tsx').then((m) => m.FolderMemory));
 const ContextModal = lazyView(() => import('./components/ContextModal.tsx').then((m) => m.ContextModal));
-const RelationsModal = lazyView(() => import('./components/RelationsModal.tsx').then((m) => m.RelationsModal));
+const SessionsModal = lazyView(() => import('./components/SessionsModal.tsx').then((m) => m.SessionsModal));
 
 export default function App() {
   const { projects, defaultId, refresh } = useProjects();
@@ -95,7 +96,7 @@ export default function App() {
   const onSkillsChanged = useCallback((list: SkillSummary[]) => setSkillCount(list.length), []);
 
   const [agentsOpen, setAgentsOpen] = useState(false);
-  const [relationsOpen, setRelationsOpen] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   /** The open space's agents: the header count and the card's agent picker. */
   const [agents, setAgents] = useState<AgentSummary[]>([]);
 
@@ -236,11 +237,11 @@ export default function App() {
   }, [snapshot?.tasks]);
 
   const open = snapshot?.tasks.find((t) => t.id === openId) ?? null;
-  /** Links between cards on the board, for the Relations button. */
-  const linkCount = useMemo(() => {
-    const ids = new Set((snapshot?.tasks ?? []).map((t) => t.id));
-    return (snapshot?.tasks ?? []).reduce((n, t) => n + (t.related ?? []).filter((r) => ids.has(r)).length, 0);
-  }, [snapshot?.tasks]);
+  /** Claude sessions at work on this board, for the Sessions button. */
+  const sessionsRunning = useMemo(() => {
+    const tasks = snapshot?.tasks ?? [];
+    return runningCount(folderRows(tasks, folders, snapshot?.workers?.folderSessions ?? []), otherSessions(tasks, folders));
+  }, [snapshot?.tasks, folders, snapshot?.workers?.folderSessions]);
   const active = snapshot?.tasks.find((t) => t.id === activeId) ?? null;
   const blocked = (snapshot?.tasks ?? []).filter((t) => needsUser(t)).length;
   useEffect(() => {
@@ -359,7 +360,7 @@ export default function App() {
   const link = (targetId: string, related: string[]) =>
     void run(() => api!.patch(targetId, { related }).then((t) => (refresh(), t)));
 
-  /** A card's detail: the drawer over the board, or a panel inside the Relations view. */
+  /** A card's detail: the drawer over the board, or a panel inside the Sessions view. */
   const cardDetail = (
     task: Task,
     { onClose, onOpenCard, embedded = false }: { onClose: () => void; onOpenCard: (id: string) => void; embedded?: boolean },
@@ -397,7 +398,7 @@ export default function App() {
       workers={snapshot?.workers?.workers ?? []}
       onManageAgents={() => {
         onClose();
-        setRelationsOpen(false);
+        setSessionsOpen(false);
         setAgentsOpen(true);
       }}
       onDelete={() => (shouldConfirmDelete() ? setPendingDelete({ task, close: onClose }) : deleteCard(task, onClose))}
@@ -573,13 +574,13 @@ export default function App() {
             {agents.length ? <span className="pk-num ml-1.5 rounded bg-white/[0.06] px-1 font-mono text-[10px] text-zinc-400">{agents.length}</span> : null}
           </button>
           <button
-            onClick={() => setRelationsOpen(true)}
-            aria-label={linkCount ? `Relations · ${linkCount}` : 'Relations'}
+            onClick={() => setSessionsOpen(true)}
+            aria-label={sessionsRunning ? `Sessions · ${sessionsRunning} running` : 'Sessions'}
             className="pk-press inline-flex items-center rounded-lg px-2.5 py-1.5 font-medium hover:bg-white/[0.06] hover:text-zinc-100"
-            title="Every card and how they are linked; draw new links between cards"
+            title="Every Claude session, what it works on and what it remembers; and how the cards are linked"
           >
-            Relations
-            {linkCount ? <span className="pk-num ml-1.5 rounded bg-white/[0.06] px-1 font-mono text-[10px] text-zinc-400">{linkCount}</span> : null}
+            Sessions
+            {sessionsRunning ? <span className="pk-num ml-1.5 rounded bg-emerald-400/[0.12] px-1 font-mono text-[10px] text-emerald-300">{sessionsRunning}</span> : null}
           </button>
           <button
             onClick={() => setFoldersOpen(true)}
@@ -801,24 +802,6 @@ export default function App() {
         />
       )}
 
-      {memoryFolder && api && (
-        <Suspense fallback={null}>
-          <FolderMemory
-            key={`${selected}/${memoryFolder.id}`}
-            api={api}
-            folder={memoryFolder}
-            session={snapshot.workers?.folderSessions?.find((s) => s.folder === memoryFolder.id)}
-            onClose={() => setMemoryOf(null)}
-            onOpenCard={(id) => (setMemoryOf(null), setOpenId(id))}
-            onOpenContext={(name, scope) => {
-              setMemoryOf(null);
-              setContextName(name);
-              setContextScope(scope);
-            }}
-          />
-        </Suspense>
-      )}
-
       {contextScope && api && (
         <Suspense fallback={null}>
           <ContextModal
@@ -878,13 +861,20 @@ export default function App() {
         />
       )}
 
-      {relationsOpen && api && selected && snapshot && (
+      {sessionsOpen && api && selected && snapshot && (
         <Suspense fallback={null}>
-          <RelationsModal
+          <SessionsModal
             key={selected}
             projectId={selected}
             tasks={snapshot.tasks}
-            onClose={() => setRelationsOpen(false)}
+            folders={folders}
+            sessions={snapshot.workers?.folderSessions ?? []}
+            api={openMemory ? api : null}
+            covered={Boolean(memoryFolder || pendingDelete)}
+            onUpdateFolder={(id, changes) => run(() => api!.updateFolder(id, changes))}
+            onOpenMemory={openMemory}
+            onOpenFolders={() => (setSessionsOpen(false), setFoldersOpen(true))}
+            onClose={() => setSessionsOpen(false)}
             onCreate={async (title) => {
               const task = await run(() => api!.create({ title, column: 'backlog' }));
               refresh();
@@ -906,6 +896,26 @@ export default function App() {
             onUnlink={(from, to) => {
               const card = snapshot.tasks.find((t) => t.id === from);
               if (card) link(from, (card.related ?? []).filter((id) => id !== to));
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* after the sessions view, which it can be opened from and returns to */}
+      {memoryFolder && api && (
+        <Suspense fallback={null}>
+          <FolderMemory
+            key={`${selected}/${memoryFolder.id}`}
+            api={api}
+            folder={memoryFolder}
+            session={snapshot.workers?.folderSessions?.find((s) => s.folder === memoryFolder.id)}
+            onClose={() => setMemoryOf(null)}
+            onOpenCard={(id) => (setMemoryOf(null), setSessionsOpen(false), setOpenId(id))}
+            onOpenContext={(name, scope) => {
+              setMemoryOf(null);
+              setSessionsOpen(false);
+              setContextName(name);
+              setContextScope(scope);
             }}
           />
         </Suspense>
