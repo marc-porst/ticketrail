@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import type { Store } from '../../core/store.ts';
 import { waitFor } from '../../core/watch.ts';
 import { startHeartbeat, touchWorker } from '../../core/presence.ts';
+import { terminalActive, terminalClaims, terminalOnDuty, terminalWaits, type TerminalWorker } from '../../core/terminal.ts';
 import { isWorkerName, type ActivityKind, type Message, type Task } from '../../core/task.ts';
 import { flagBool, flagList, flagNumber, flagString, type Args } from '../args.ts';
 import { printCompact, printJson, textInput } from '../io.ts';
@@ -9,7 +10,7 @@ import { forWorker, relatedContext } from './attach.ts';
 import { deliverContext } from '../../core/context.ts';
 import { agentExists, readAgent } from '../../core/agents.ts';
 import { describeFilter, isEmptyFilter, matchesFilter, parseFilter, type WorkFilter } from '../../core/filter.ts';
-import { folderWorkerName, mayClaim, type Folder } from '../../core/folder.ts';
+import { folderWorkerName, MAIN_SESSION, mayClaim, type Folder } from '../../core/folder.ts';
 import { envVar, findWorktree } from '../../core/paths.ts';
 import { rightsKey } from '../../core/permissions.ts';
 import { ensureHooks } from '../../core/board-init.ts';
@@ -60,8 +61,10 @@ interface WorkerSpec {
   filter: WorkFilter | null;
   /** The filter as the board header shows it. */
   label: string | null;
-  /** `--folder`: this worker is that folder's own session, and takes only its cards. */
+  /** `--folder`: this worker is that folder's own session, and takes only its cards. MAIN_SESSION names the board's main one. */
   folder: Folder | null;
+  /** The same, as the main session needs to know it to leave this worker its cards. */
+  terminal: TerminalWorker;
 }
 
 function workerSpec(store: Store, args: Args): WorkerSpec {
@@ -73,13 +76,20 @@ function workerSpec(store: Store, args: Args): WorkerSpec {
   const folderRef = flagString(args, 'folder');
   let folder: Folder | null = null;
   if (folderRef !== undefined) {
-    folder = store.findFolder(folderRef);
+    folder = folderRef === MAIN_SESSION ? store.main() : store.findFolder(folderRef);
     if (!folder) throw new Error(`No folder "${folderRef}" for --folder. See: ticketrail folders`);
     name ??= folderWorkerName(folder);
   }
-  const filter = parseFilter(flagList(args, 'only'), folders);
-  const parts = [folder ? `folder:${folder.name}` : '', isEmptyFilter(filter) ? '' : describeFilter(filter, folders)].filter(Boolean);
-  return { name, filter: isEmptyFilter(filter) ? null : filter, label: parts.join(',') || null, folder };
+  const only = flagList(args, 'only');
+  const filter = parseFilter(only, folders);
+  const parts = [folder && folder.id !== MAIN_SESSION ? `folder:${folder.name}` : '', isEmptyFilter(filter) ? '' : describeFilter(filter, folders)].filter(Boolean);
+  return {
+    name,
+    filter: isEmptyFilter(filter) ? null : filter,
+    label: parts.join(',') || null,
+    folder,
+    terminal: { name, only, folder: folder?.id ?? null },
+  };
 }
 
 /** The worker's filter alone; mayClaim adds the rules for sent cards and own-session folders. */
@@ -121,10 +131,12 @@ export async function waitCommand(store: Store, args: Args): Promise<void> {
   };
   // the heartbeat is what lights up "worker ready" in the board header
   const stop = startHeartbeat(store, { name: spec.name, filter: spec.label, folder: spec.folder?.id ?? null });
+  const leave = terminalWaits(store, spec.terminal);
   let ready: Awaited<ReturnType<typeof probe>>;
   try {
     ready = await waitFor(store, probe, seconds === 0 ? Infinity : seconds * 1000);
   } finally {
+    leave();
     stop();
   }
   touchWorker(store);
@@ -139,8 +151,8 @@ export async function waitCommand(store: Store, args: Args): Promise<void> {
  */
 function switchedOff(store: Store, spec: WorkerSpec): boolean {
   if (!spec.folder || envVar('FOLDER_SESSION') !== spec.folder.id) return false;
-  const folder = store.folders().find((f) => f.id === spec.folder!.id && f.ownSession);
-  if (!folder) return true;
+  const folder = store.sessionFolder(spec.folder.id);
+  if (!folder?.ownSession) return true;
   // Claude Code reads a folder's rights when it starts. Changed since: take no more
   // cards, so the session ends and the board starts it again with the new ones.
   const rights = envVar('FOLDER_RIGHTS');
@@ -153,8 +165,11 @@ function switchedOff(store: Store, spec: WorkerSpec): boolean {
  */
 function claimWorkable(store: Store, spec: WorkerSpec): Task | null {
   if (switchedOff(store, spec)) return null;
+  // the board's main session leaves a worker in a terminal its cards
+  const theirs = spec.folder?.id === MAIN_SESSION ? terminalClaims(store, store.folders()) : () => false;
+  const mine = matcher(spec);
   for (;;) {
-    const task = store.claimNext({ worker: spec.name, folder: spec.folder?.id ?? null, match: matcher(spec) });
+    const task = store.claimNext({ worker: spec.name, folder: spec.folder?.id ?? null, match: (t) => mine(t) && !theirs(t) });
     if (!task?.agent || agentExists(store.root, task.agent)) return task;
     store.fail(
       task.id,
@@ -187,10 +202,12 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
     // a long wait must not claim with code that has since been replaced
     const updated = codeChanged();
     const stop = startHeartbeat(store, { name: spec.name, filter: spec.label, folder: spec.folder?.id ?? null });
+    const leave = terminalWaits(store, spec.terminal);
     let got: Task | 'updated' | null;
     try {
       got = await waitFor<Task | 'updated'>(store, () => (updated() ? 'updated' : claimWorkable(store, spec)), timeoutMs(args));
     } finally {
+      leave();
       stop();
     }
     touchWorker(store);
@@ -200,6 +217,7 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
     task = claimWorkable(store, spec);
   }
 
+  terminalOnDuty(store, spec.terminal, task ? 'busy' : 'between');
   if (!task) return say({ status: 'none' });
   const related = relatedContext(store, task);
   const folder = task.folder ? store.findFolder(task.folder) : null;
@@ -232,8 +250,10 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
     ...(spec.folder
       ? {
           folderSession: { id: spec.folder.id, name: spec.folder.name },
-          folderSessionNote:
-            `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; ` +
+          folderSessionNote: spec.folder.id === MAIN_SESSION
+            ? "This is the board's main session: it takes the cards without a folder and those in folders without their own " +
+              'session. Its earlier cards are in your context. Keep claiming with the same --folder flag.'
+            : `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; ` +
             'cards from other folders never come here. Keep claiming with the same --folder flag.',
         }
       : {}),
@@ -323,6 +343,7 @@ export function logCommand(store: Store, args: Args, positional: string[]): void
   if (!id || !text) throw new Error('Usage: ticketrail log <id> "what you just did" [--kind info|file|test|error]');
   const kind = (flagString(args, 'kind') ?? 'info') as ActivityKind;
   touchWorker(store);
+  terminalActive(store);
   store.activity(id, text, kind, true);
   const task = store.get(id);
   console.log(`logged to #${task?.number ?? id}`);
@@ -365,6 +386,7 @@ export async function askCommand(store: Store, args: Args, positional: string[])
   };
 
   touchWorker(store);
+  terminalActive(store);
   const stop = startHeartbeat(store);
   let result: Awaited<ReturnType<typeof probe>>;
   try {
@@ -373,6 +395,7 @@ export async function askCommand(store: Store, args: Args, positional: string[])
     stop();
   }
   touchWorker(store);
+  terminalActive(store);
   if (result === 'cancelled') {
     return printJson({
       status: 'cancelled',
@@ -412,8 +435,10 @@ export function planCommand(store: Store, args: Args, positional: string[]): voi
   const plan = textInput(args, rest, ['file', 'plan-file']);
   if (!id || !plan) throw new Error('Usage: ticketrail plan <id> --file <plan.md>  (or --text "..." or - for stdin)');
   touchWorker(store);
+  terminalActive(store);
   refuseWithNews(store, id, 'plan');
   const task = store.savePlan(id, plan);
+  terminalActive(store, { duty: 'between' });
   console.log(`#${task.number} "${task.title}" -> Planned (${plan.length} chars). Waiting for review.`);
 }
 
@@ -422,8 +447,10 @@ export function doneCommand(store: Store, args: Args, positional: string[]): voi
   const result = textInput(args, rest, ['file', 'summary-file']);
   if (!id) throw new Error('Usage: ticketrail done <id> --file <summary.md>  (or --text "..." or - for stdin)');
   touchWorker(store);
+  terminalActive(store);
   refuseWithNews(store, id, 'done');
   const task = store.finish(id, result || 'Finished.');
+  terminalActive(store, { duty: 'between' });
   console.log(`#${task.number} "${task.title}" -> Done.`);
 }
 
@@ -432,7 +459,9 @@ export function failCommand(store: Store, args: Args, positional: string[]): voi
   const reason = textInput(args, rest);
   if (!id || !reason) throw new Error('Usage: ticketrail fail <id> "why you stopped"');
   touchWorker(store);
+  terminalActive(store);
   const task = store.fail(id, reason);
+  terminalActive(store, { duty: 'between' });
   console.log(`#${task.number} "${task.title}" -> User Input. Waiting for the user.`);
 }
 
@@ -442,6 +471,7 @@ export function checkCommand(store: Store, positional: string[]): void {
   const task = id ? store.get(id) : null;
   if (!task) throw new Error(`Usage: ticketrail check <id>`);
   touchWorker(store);
+  terminalActive(store);
   const working = !task.cancelRequested && task.column === 'in-progress';
   const news = working ? unseenNews(store, task) : null;
   if (news && hasNews(news)) markSeen(store, task);

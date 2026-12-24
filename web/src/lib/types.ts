@@ -2,6 +2,7 @@ export type {
   ActivityEntry,
   Attachment,
   ActivityKind,
+  Hold,
   Column,
   Message,
   Mode,
@@ -41,11 +42,14 @@ export type { Folder, FolderColor, FolderPermissionMode } from '../../../src/cor
 export {
   FOLDER_COLORS,
   MAX_FOLDER_NAME,
+  MAIN_SESSION,
   MODEL_ALIASES,
   effectiveFolder,
   folderWorkerName,
   laneOrder,
+  mayClaim,
   normalizeFolders,
+  normalizeMain,
 } from '../../../src/core/folder.ts';
 export type { FolderRules, RuleList } from '../../../src/core/permissions.ts';
 export { SENSITIVE_RULES, WEB_RULES, normalizeRules, readableRule } from '../../../src/core/permissions.ts';
@@ -116,6 +120,8 @@ export interface BoardSnapshot {
   columns: ColumnMeta[];
   /** Absent when an older server is serving this page. Empty on most boards. */
   folders?: import('../../../src/core/folder.ts').Folder[];
+  /** The board's main session. Absent when an older server is serving this page. */
+  main?: import('../../../src/core/folder.ts').Folder;
   tasks: import('../../../src/core/task.ts').Task[];
   /** Absent when an older server is serving this page. */
   workers?: import('../../../src/core/presence.ts').WorkerPresence;

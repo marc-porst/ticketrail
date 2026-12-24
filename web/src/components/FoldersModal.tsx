@@ -266,8 +266,8 @@ export function FoldersModal({
 }
 
 export const OWN_SESSION_HINT =
-  "The folder's cards run in a Claude session of their own, which the board starts by itself: " +
-  'it remembers this folder\'s earlier cards and knows nothing about other folders. No terminal needed.';
+  "The folder's cards run in a Claude session of their own, with a separate memory: " +
+  'it remembers this folder\'s earlier cards and knows nothing about others. Without it, the main session works them.';
 
 /** A folder's own-session switch, and while it is on: status, Stop, Reset and how permissions are asked. */
 function FolderSession({

@@ -222,7 +222,7 @@ async function openSession(store: Store, folder: Folder, home: string): Promise<
 }
 
 function folderOf(store: Store, id: string): Folder {
-  const folder = store.folders().find((f) => f.id === id);
+  const folder = store.sessionFolder(id);
   if (!folder) throw Object.assign(new Error(`No folder with id "${id}"`), { status: 404 });
   return folder;
 }

@@ -242,6 +242,9 @@ export function initBoard(
   patchGitignore(resolved);
   addProject(resolved);
 
+  // nothing waits on a new board, so there is nothing to put on hold later
+  if (fresh) store.admitMain();
+
   if (fresh && store.list().length === 0) {
     store.create({
       title: 'Welcome to Ticketrail',
@@ -254,7 +257,7 @@ export function initBoard(
         '- Drag straight to **Implement** to skip planning.',
         '- If Claude needs something from you the card lands in **User Input** — answer it right here in the card.',
         '',
-        'Start the worker with `/ticketrail-work` in a Claude Code session, then drag this card to Plan to see it move.',
+        'Drag this card to Plan to see it move: Claude starts by itself. **Sessions** at the top shows what it is doing.',
       ].join('\n'),
     });
   }

@@ -65,7 +65,7 @@ export function FolderModel({
           </select>
         </label>
         {last && (
-          <span className="text-zinc-600" title={`${last} worked this folder's latest card`}>
+          <span className="text-zinc-600" title={`${last} worked the latest card`}>
             Last used: {modelLabel(last)}
           </span>
         )}

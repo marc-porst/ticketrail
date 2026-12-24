@@ -300,7 +300,18 @@ export interface Task {
   finishedAt: string | null;
   cancelRequested: boolean;
   archived: boolean;
+  /** Queued, but the main session does not start it by itself. Any other worker may take it. */
+  hold: Hold | null;
 }
+
+/**
+ * Why the main session leaves a queued card: it was already waiting when the
+ * main session came to this board, another device queued it, or the user
+ * stopped the session on it. Moving the card on this computer, or a click on
+ * Start there, ends it.
+ */
+export type Hold = 'update' | 'remote' | 'stopped';
+export const HOLDS: readonly Hold[] = ['update', 'remote', 'stopped'];
 
 export function isColumn(value: unknown): value is Column {
   return typeof value === 'string' && (COLUMNS as readonly string[]).includes(value);
@@ -424,6 +435,8 @@ export function normalizeTask(raw: any, fallbackId: string): Task {
     finishedAt: typeof raw?.finishedAt === 'string' ? raw.finishedAt : null,
     cancelRequested: raw?.cancelRequested === true,
     archived: raw?.archived === true,
+    // only means something while the card waits in a queue
+    hold: (raw?.column === 'plan' || raw?.column === 'implement') && HOLDS.includes(raw?.hold) ? raw.hold : null,
   };
 }
 

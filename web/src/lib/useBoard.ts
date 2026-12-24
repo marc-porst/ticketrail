@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFor } from './api.ts';
-import { normalizeFolders, normalizeTask } from './types.ts';
+import { normalizeFolders, normalizeMain, normalizeTask, type Folder } from './types.ts';
 import { describeChange, type ChangeKind } from './changes.ts';
 import type { BoardMessage, BoardSnapshot, ChatState, Task, WorkerPresence } from './types.ts';
 
@@ -53,6 +53,7 @@ export function useBoard(projectId: string | null, onChange?: (kind: ChangeKind,
       setSnapshot({
         ...raw,
         folders: normalizeFolders(raw.folders ?? []),
+        main: raw.main && normalizeMain(raw),
         tasks: (raw.tasks ?? []).map((t) => normalizeTask(t, t.id)),
       });
       setConnection('live');
@@ -77,10 +78,10 @@ export function useBoard(projectId: string | null, onChange?: (kind: ChangeKind,
       const parsed = JSON.parse((event as MessageEvent).data) as
         | { type: 'created' | 'updated'; id: string; task: Task }
         | { type: 'deleted'; id: string }
-        | { type: 'folders'; folders: unknown };
+        | { type: 'folders'; folders: unknown; main?: Folder };
       if (parsed.type === 'folders') {
         const folders = normalizeFolders(parsed.folders);
-        setSnapshot((current) => (current ? { ...current, folders } : current));
+        setSnapshot((current) => (current ? { ...current, folders, main: parsed.main ? normalizeMain(parsed) : current.main } : current));
         return;
       }
       const change =
@@ -121,6 +122,7 @@ export function useBoard(projectId: string | null, onChange?: (kind: ChangeKind,
               ? {
                   ...current,
                   folders: normalizeFolders(fresh.folders ?? []),
+                  main: fresh.main && normalizeMain(fresh),
                   chat: fresh.chat,
                   boardChat: fresh.boardChat,
                   tasks: (fresh.tasks ?? []).map((t) => normalizeTask(t, t.id)),

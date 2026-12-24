@@ -34,6 +34,9 @@ function pathsFor(root) {
     context: path.join(data, "context"),
     contextSettings: path.join(data, "context", "settings.json"),
     folderMemory: path.join(data, ".runtime", "folder-memory"),
+    mainAdmitted: path.join(data, ".runtime", "main-session-admitted"),
+    terminals: path.join(data, ".runtime", "terminals"),
+    sessionsOwner: path.join(data, ".runtime", "sessions-owner.json"),
     boardLock: path.join(data, ".locks", "board.lock"),
     serverInfo: path.join(data, ".runtime", "server.json")
   };
@@ -218,6 +221,7 @@ var MAX_OPTION_DESCRIPTION = 400;
 var MAX_RESULT_HISTORY = 20;
 var MAX_SESSION_HISTORY = 20;
 var RUN_ID = /^[A-Za-z0-9_-]{1,40}$/;
+var HOLDS = ["update", "remote", "stopped"];
 function isColumn(value) {
   return typeof value === "string" && COLUMNS.includes(value);
 }
@@ -314,7 +318,9 @@ function normalizeTask(raw, fallbackId) {
     startedAt: typeof raw?.startedAt === "string" ? raw.startedAt : null,
     finishedAt: typeof raw?.finishedAt === "string" ? raw.finishedAt : null,
     cancelRequested: raw?.cancelRequested === true,
-    archived: raw?.archived === true
+    archived: raw?.archived === true,
+    // only means something while the card waits in a queue
+    hold: (raw?.column === "plan" || raw?.column === "implement") && HOLDS.includes(raw?.hold) ? raw.hold : null
   };
 }
 function normalizeOptions(values) {
@@ -933,9 +939,9 @@ var SessionReader = class {
     for (let round = 0; round < 4; round++) {
       let found = false;
       for (const [file, state] of this.agents) {
-        const read = readTranscript(file, state.offset, null, this.maxBytes);
-        state.offset = read.next;
-        const entries2 = toSessionEntries(read.records, { root: this.root, names: this.names });
+        const read2 = readTranscript(file, state.offset, null, this.maxBytes);
+        state.offset = read2.next;
+        const entries2 = toSessionEntries(read2.records, { root: this.root, names: this.names });
         if (!entries2.length) continue;
         found = true;
         this.track(entries2);
@@ -1120,12 +1126,12 @@ function grantsFor(prompt, where) {
   const grants = [];
   for (const scope of where.folder ? ["session", "folder"] : ["session"]) {
     for (const set of sets) {
-      const until = scope === "folder" ? `For every card in ${where.folder.name}, until you remove it under Folders.` : where.folder ? "Until you reset the session." : "Until this session ends.";
+      const until = scope === "folder" ? where.folder.main ? "For every card the main session works, until you remove it under Sessions." : `For every card in ${where.folder.name}, until you remove it under Folders.` : where.folder ? "Until you reset the session." : "Until this session ends.";
       grants.push({
         scope,
         rules: set.rules,
         what: set.name,
-        label: scope === "folder" ? `Always allow ${set.what} for this folder's cards` : `Allow ${set.what} for this session`,
+        label: scope === "folder" ? `Always allow ${set.what} for ${where.folder.main ? "the main session's" : "this folder's"} cards` : `Allow ${set.what} for this session`,
         description: `${set.detail(scope)}. ${until}`.slice(0, MAX_DESCRIPTION)
       });
     }
@@ -1134,6 +1140,7 @@ function grantsFor(prompt, where) {
 }
 
 // src/core/folder.ts
+var MAIN_SESSION = "main-session";
 var FOLDER_COLORS = ["slate", "rose", "amber", "lime", "emerald", "sky", "violet", "fuchsia"];
 var MAX_FOLDER_NAME = 48;
 var FOLDER_PERMISSION_MODES = ["default", "acceptEdits"];
@@ -1177,6 +1184,14 @@ function normalizeFolders(raw) {
   }
   return out.sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : a.createdAt < b.createdAt ? -1 : 1);
 }
+function normalizeMain(raw) {
+  const main2 = raw?.main && typeof raw.main === "object" && !Array.isArray(raw.main) ? raw.main : {};
+  const [read2] = normalizeFolders([{ ...main2, id: MAIN_SESSION, name: "Main session" }]);
+  return { ...read2, ownSession: main2.ownSession !== false };
+}
+function sessionLabel(folder) {
+  return folder.id === MAIN_SESSION ? "The main session" : `Folder ${folder.name}'s session`;
+}
 function effectiveFolder(task, folders) {
   return task.folder && folders.some((f) => f.id === task.folder) ? task.folder : null;
 }
@@ -1194,10 +1209,12 @@ function laneOrder(tasks, folders) {
 function mayClaim(task, folders, who) {
   const folder = effectiveFolder(task, folders);
   if (folder && folders.some((f) => f.id === folder && f.ownSession)) return who.folder === folder && who.match(task);
+  if (who.folder === MAIN_SESSION) return (!task.worker || task.worker === who.worker) && !task.hold && who.match(task);
   if (who.folder) return folder === who.folder && who.match(task);
   return task.worker ? task.worker === who.worker : who.match(task);
 }
 function folderWorkerName(folder) {
+  if (folder.id === MAIN_SESSION) return MAIN_SESSION;
   const slug = folder.name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 33);
   return `folder-${slug || folder.id.slice(-6)}`;
 }
@@ -1873,11 +1890,25 @@ var Store = class _Store {
    * in its transcript the run begins. Set by the CLI, like `model`.
    */
   session;
+  /** This store writes for another device; see asRemote. */
+  remote = false;
+  /** The store itself, also when reached through `asRemote`. What outlives a request keeps this one. */
+  base = this;
   constructor(root, options = {}) {
     this.root = root;
     this.paths = pathsFor(root);
     this.model = options.model ?? null;
     this.session = options.session ?? null;
+  }
+  /**
+   * The same board, written to from another device. A card such a write leaves
+   * in Plan or Implement is put on hold in that very write, so the main
+   * session, which starts Claude on this machine, never runs it unasked.
+   */
+  asRemote() {
+    const view = Object.create(this);
+    view.remote = true;
+    return view;
   }
   /**
    * Close the running slice of the transcript, and copy its entries into
@@ -2069,6 +2100,51 @@ var Store = class _Store {
   folders() {
     return normalizeFolders(readJson(this.paths.folders));
   }
+  /** The settings of the board's main session, in the shape of a folder with its own session. */
+  main() {
+    return normalizeMain(readJson(this.paths.folders));
+  }
+  /** A session the board runs, by id: the main one or a folder's. */
+  sessionFolder(id) {
+    return id === MAIN_SESSION ? this.main() : this.folders().find((f) => f.id === id) ?? null;
+  }
+  /**
+   * The first time this machine runs the main session on this board, the cards
+   * already waiting for it are put on hold, so an update or a cloned board
+   * does not set off a pile of old cards. Remembered in .runtime/, which is
+   * not shared. A board made just now has nothing waiting: `init` calls this too.
+   */
+  admitMain() {
+    if (fs7.existsSync(this.paths.mainAdmitted)) return;
+    withLock(this.paths.boardLock, () => {
+      if (fs7.existsSync(this.paths.mainAdmitted)) return;
+      const folders = this.folders();
+      const who = { worker: MAIN_SESSION, folder: MAIN_SESSION, match: () => true };
+      for (const task of this.list()) {
+        if (!QUEUE_COLUMNS.includes(task.column) || !mayClaim(task, folders, who)) continue;
+        task.hold = "update";
+        writeJsonAtomic(this.taskFile(task.id), task);
+      }
+      fs7.mkdirSync(this.paths.runtime, { recursive: true });
+      fs7.writeFileSync(this.paths.mainAdmitted, `${now()}
+`);
+    });
+  }
+  /** A queued card the main session was stopped on: it would start it again at once. */
+  holdStopped(id) {
+    this.update(id, (t) => QUEUE_COLUMNS.includes(t.column) ? void (t.hold = "stopped") : false);
+  }
+  /** Let the main session take cards that are on hold: these, or every one. Returns how many. */
+  release(ids) {
+    return withLock(this.paths.boardLock, () => {
+      const held = this.list().filter((t) => t.hold && (!ids || ids.includes(t.id)));
+      for (const task of held) {
+        task.hold = null;
+        this.save(task);
+      }
+      return held.length;
+    });
+  }
   /** A folder by id or by name (case-insensitive). */
   findFolder(ref) {
     const folders = this.folders();
@@ -2098,6 +2174,8 @@ var Store = class _Store {
   // --------------------------------------------------------------- writes
   save(task) {
     task.updatedAt = now();
+    if (!QUEUE_COLUMNS.includes(task.column)) task.hold = null;
+    else if (this.remote) task.hold = "remote";
     writeJsonAtomic(this.taskFile(task.id), task);
     return task;
   }
@@ -2153,7 +2231,8 @@ var Store = class _Store {
         startedAt: null,
         finishedAt: null,
         cancelRequested: false,
-        archived: false
+        archived: false,
+        hold: null
       };
       return this.save(task);
     });
@@ -2204,6 +2283,7 @@ var Store = class _Store {
     task.column = target;
     task.order = between ? orderBetween(between.before, between.after) : orderFirst(siblings);
     if (leaving === target) return;
+    task.hold = null;
     if (leaving === "in-progress") task.cancelRequested = true;
     if (target !== "in-progress" && target !== "user-input") this.endSession(task);
     if (target !== "user-input") task.returnColumn = null;
@@ -2250,8 +2330,10 @@ var Store = class _Store {
     });
   }
   // -------------------------------------------------------------- folders
-  saveFolders(folders) {
-    writeJsonAtomic(this.paths.folders, { version: 1, folders });
+  /** `main` only when it changed; otherwise what the file says about it stays as it is. */
+  saveFolders(folders, main2) {
+    const stored = main2 ?? readJson(this.paths.folders)?.main;
+    writeJsonAtomic(this.paths.folders, { version: 1, ...stored ? { main: stored } : {}, folders });
   }
   createFolder(input) {
     return withLock(this.paths.boardLock, () => {
@@ -2282,12 +2364,16 @@ var Store = class _Store {
       return folder;
     });
   }
-  /** Rename, recolour, or reorder (between the `before`/`after` keys) a folder. */
+  /** Rename, recolour, or reorder (between the `before`/`after` keys) a folder. Also changes the main session, by its id. */
   updateFolder(id, changes) {
     return withLock(this.paths.boardLock, () => {
       const folders = this.folders();
-      const folder = folders.find((f) => f.id === id);
+      const main2 = id === MAIN_SESSION ? this.main() : void 0;
+      const folder = main2 ?? folders.find((f) => f.id === id);
       if (!folder) throw refuse(404, `No folder with id "${id}"`);
+      if (main2 && [changes.name, changes.color, changes.before, changes.after].some((c) => c !== void 0)) {
+        throw refuse(400, "The main session is not a folder: it has no name, colour or place to change.");
+      }
       const session = folder.sessionId;
       if (changes.name !== void 0) {
         const name2 = cleanFolderName(changes.name);
@@ -2344,7 +2430,7 @@ var Store = class _Store {
         folder.sessionRules = [];
         this.forgetMemory(id);
       }
-      this.saveFolders(folders);
+      this.saveFolders(folders, main2);
       return folder;
     });
   }
@@ -2358,7 +2444,8 @@ var Store = class _Store {
     if (!rules.every(isRule)) throw refuse(400, "Not a permission rule.");
     return withLock(this.paths.boardLock, () => {
       const folders = this.folders();
-      const folder = folders.find((f) => scope === "folder" ? f.id === where.folder : f.sessionId === where.session);
+      const main2 = this.main();
+      const folder = [main2, ...folders].find((f) => scope === "folder" ? f.id === where.folder : f.sessionId === where.session);
       if (!folder) {
         if (scope === "folder") throw refuse(404, "The folder is gone.");
         return null;
@@ -2367,7 +2454,7 @@ var Store = class _Store {
       const added = rules.filter((r) => !list.includes(r));
       if (list.length + added.length > MAX_RULES) throw refuse(400, `A list holds at most ${MAX_RULES} rules.`);
       list.push(...added);
-      this.saveFolders(folders);
+      this.saveFolders(folders, folder === main2 ? main2 : void 0);
       return folder;
     });
   }
@@ -3183,7 +3270,8 @@ function describeProject(record) {
       done: tasks.filter((t) => t.column === "done").length,
       total: tasks.length
     },
-    workers: workerPresence(store)
+    workers: workerPresence(store),
+    mainSession: store.main().ownSession
   };
 }
 function describeProjects() {
@@ -3347,6 +3435,7 @@ function initBoard(root, options = {}) {
   const hooks = installHooks(resolved);
   patchGitignore(resolved);
   addProject(resolved);
+  if (fresh) store.admitMain();
   if (fresh && store.list().length === 0) {
     store.create({
       title: "Welcome to Ticketrail",
@@ -3359,7 +3448,7 @@ function initBoard(root, options = {}) {
         "- Drag straight to **Implement** to skip planning.",
         "- If Claude needs something from you the card lands in **User Input** \u2014 answer it right here in the card.",
         "",
-        "Start the worker with `/ticketrail-work` in a Claude Code session, then drag this card to Plan to see it move."
+        "Drag this card to Plan to see it move: Claude starts by itself. **Sessions** at the top shows what it is doing."
       ].join("\n")
     });
   }
@@ -3399,9 +3488,9 @@ import { spawn as spawn3 } from "child_process";
 
 // src/server/server.ts
 import http from "http";
-import fs20 from "fs";
+import fs22 from "fs";
 import os6 from "os";
-import path22 from "path";
+import path24 from "path";
 
 // src/server/folder-dialog.ts
 import { spawn } from "child_process";
@@ -3532,7 +3621,7 @@ var BoardWatcher = class extends EventEmitter {
     });
     const foldersChanged = (file) => {
       if (path12.resolve(file) !== path12.resolve(this.store.paths.folders)) return;
-      this.emit("board", { type: "folders", folders: this.store.folders() });
+      this.emit("board", { type: "folders", folders: this.store.folders(), main: this.store.main() });
     };
     this.dataWatcher.on("add", foldersChanged).on("change", foldersChanged).on("unlink", foldersChanged);
     return this;
@@ -4219,7 +4308,7 @@ async function openSession(store, folder, home) {
   return { status: "ready", session: folder.sessionId, file, scan: found };
 }
 function folderOf(store, id) {
-  const folder = store.folders().find((f) => f.id === id);
+  const folder = store.sessionFolder(id);
   if (!folder) throw Object.assign(new Error(`No folder with id "${id}"`), { status: 404 });
   return folder;
 }
@@ -4440,8 +4529,8 @@ import os5 from "os";
 import path16 from "path";
 var NO_CLAUDE = "Claude Code was not found. Install it, or set TICKETRAIL_CLAUDE_BIN to the claude binary.";
 function findClaude(explicit) {
-  const named = explicit ?? envVar("CLAUDE_BIN");
-  if (named) return fs14.existsSync(named) ? named : null;
+  const named2 = explicit ?? envVar("CLAUDE_BIN");
+  if (named2) return fs14.existsSync(named2) ? named2 : null;
   const names = process.platform === "win32" ? ["claude.exe", "claude.cmd", "claude"] : ["claude"];
   const dirs = [...(process.env.PATH ?? "").split(path16.delimiter), path16.join(os5.homedir(), ".local", "bin"), path16.join(os5.homedir(), ".claude", "local")];
   for (const dir of dirs) {
@@ -4807,8 +4896,226 @@ function serveStatic(webRoot, pathname, res) {
 // src/server/folder-runner.ts
 import { spawn as nodeSpawn2 } from "child_process";
 import { randomUUID } from "crypto";
+import fs20 from "fs";
+import path21 from "path";
+
+// src/core/terminal.ts
 import fs18 from "fs";
 import path19 from "path";
+
+// src/core/filter.ts
+var KINDS = ["label", "agent", "folder", "type"];
+function emptyFilter() {
+  return { labels: [], agents: [], folders: [], types: [] };
+}
+function isEmptyFilter(filter) {
+  return !filter.labels.length && !filter.agents.length && !filter.folders.length && !filter.types.length;
+}
+function parseFilter(specs, folders) {
+  const filter = emptyFilter();
+  for (const term of specs.flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean)) {
+    const at = term.indexOf(":");
+    const kind = at > 0 ? term.slice(0, at).toLowerCase() : "";
+    const value = at > 0 ? term.slice(at + 1).trim() : "";
+    if (!value || !KINDS.includes(kind)) {
+      throw new Error(`Cannot read the filter "${term}". Use ${KINDS.map((k) => `${k}:<value>`).join(", ")}`);
+    }
+    const none = value.toLowerCase() === "none";
+    if (kind === "label") filter.labels.push(value.toLowerCase());
+    if (kind === "agent") filter.agents.push(none ? null : value);
+    if (kind === "type") {
+      if (!none && !isTaskType(value)) throw new Error(`Unknown type "${value}" in the filter`);
+      filter.types.push(none ? null : value);
+    }
+    if (kind === "folder") {
+      if (none) {
+        filter.folders.push(null);
+        continue;
+      }
+      const folder = folders.find((f) => f.id === value || f.name.toLowerCase() === value.toLowerCase());
+      if (!folder) throw new Error(`No folder "${value}" for the filter`);
+      filter.folders.push(folder.id);
+    }
+  }
+  return filter;
+}
+function matchesFilter(task, filter) {
+  if (filter.labels.length && !task.labels.some((l) => filter.labels.includes(l.toLowerCase()))) return false;
+  if (filter.agents.length && !filter.agents.includes(task.agent ?? null)) return false;
+  if (filter.folders.length && !filter.folders.includes(task.folder ?? null)) return false;
+  if (filter.types.length && !filter.types.includes(task.type ?? null)) return false;
+  return true;
+}
+function describeFilter(filter, folders = []) {
+  const folderName = (id) => id === null ? "none" : folders.find((f) => f.id === id)?.name ?? id;
+  return [
+    ...filter.labels.map((l) => `label:${l}`),
+    ...filter.agents.map((a) => `agent:${a ?? "none"}`),
+    ...filter.folders.map((f) => `folder:${folderName(f)}`),
+    ...filter.types.map((t) => `type:${t ?? "none"}`)
+  ].join(",");
+}
+
+// src/core/terminal.ts
+var WAITING_MS = HEARTBEAT_MS * 3;
+var BETWEEN_MS = 6e4;
+var BUSY_MS = 10 * 6e4;
+var FORGET_MS = 24 * 60 * 6e4;
+var LASTS = { waiting: WAITING_MS, between: BETWEEN_MS, busy: BUSY_MS };
+var startedByBoard = () => Boolean(envVar("FOLDER_SESSION"));
+function recordFile(store, name2, session = process.env.CLAUDE_CODE_SESSION_ID) {
+  const key = session && /^[\w-]{1,100}$/.test(session) ? session : `worker-${name2 ?? "unnamed"}`;
+  return path19.join(store.paths.terminals, `${key}.json`);
+}
+function read(file) {
+  try {
+    const raw = JSON.parse(fs18.readFileSync(file, "utf8"));
+    if (typeof raw?.until !== "string" || !(raw.duty in LASTS)) return null;
+    return {
+      name: typeof raw.name === "string" ? raw.name : null,
+      only: Array.isArray(raw.only) ? raw.only.filter((o) => typeof o === "string") : [],
+      folder: typeof raw.folder === "string" ? raw.folder : null,
+      duty: raw.duty,
+      until: raw.until
+    };
+  } catch {
+    return null;
+  }
+}
+function write(file, record) {
+  try {
+    fs18.mkdirSync(path19.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs18.writeFileSync(tmp, JSON.stringify({ ...record, until: new Date(Date.now() + LASTS[record.duty]).toISOString() }));
+    fs18.renameSync(tmp, file);
+  } catch {
+  }
+}
+function terminalOnDuty(store, who, duty) {
+  if (!startedByBoard()) write(recordFile(store, who.name), { name: who.name, only: who.only, folder: who.folder, duty });
+}
+function terminalWaits(store, who) {
+  terminalOnDuty(store, who, "waiting");
+  const timer = setInterval(() => terminalOnDuty(store, who, "waiting"), HEARTBEAT_MS);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+    terminalOnDuty(store, who, "between");
+  };
+}
+function terminalActive(store, options = {}) {
+  if (startedByBoard()) return;
+  const file = recordFile(store, null, options.session ?? process.env.CLAUDE_CODE_SESSION_ID);
+  const record = read(file);
+  if (record && (options.duty || record.duty === "busy")) write(file, { ...record, duty: options.duty ?? record.duty });
+}
+function terminalClaims(store, folders, now2 = Date.now()) {
+  let names;
+  try {
+    names = fs18.readdirSync(store.paths.terminals);
+  } catch {
+    return () => false;
+  }
+  const takes = [];
+  for (const name2 of names) {
+    if (!name2.endsWith(".json")) continue;
+    const file = path19.join(store.paths.terminals, name2);
+    const record = read(file);
+    const left = record ? Date.parse(record.until) - now2 : NaN;
+    if (!record || !(left > 0)) {
+      if (left < -FORGET_MS) fs18.rmSync(file, { force: true });
+      continue;
+    }
+    try {
+      const filter = parseFilter(record.only, folders);
+      takes.push((task) => mayClaim(task, folders, { worker: record.name, folder: record.folder, match: (t) => matchesFilter(t, filter) }));
+    } catch {
+    }
+  }
+  return (task) => takes.some((take) => take(task));
+}
+
+// src/server/sessions-owner.ts
+import fs19 from "fs";
+import path20 from "path";
+var RENEW_MS = 5e3;
+var SILENT_MS = 6e4;
+var DOUBT_MS = 3e4;
+function alive3(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+var SessionsOwner = class {
+  file;
+  lock;
+  board;
+  doubt = null;
+  constructor(store) {
+    this.file = store.paths.sessionsOwner;
+    this.board = store.paths.tasks;
+    this.lock = path20.join(store.paths.locks, "sessions-owner");
+  }
+  read() {
+    try {
+      const raw = JSON.parse(fs19.readFileSync(this.file, "utf8"));
+      return Number.isInteger(raw?.pid) && Number.isFinite(raw?.at) && Array.isArray(raw?.sessions) ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+  write(record) {
+    fs19.mkdirSync(path20.dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    fs19.writeFileSync(tmp, JSON.stringify(record));
+    fs19.renameSync(tmp, this.file);
+  }
+  /** Does another live server own them? */
+  taken(owner) {
+    if (!owner || owner.pid === process.pid || !alive3(owner.pid)) return false;
+    if (Date.now() - owner.at < SILENT_MS) return true;
+    if (this.doubt?.at !== owner.at) this.doubt = { at: owner.at, since: Date.now() };
+    return Date.now() - this.doubt.since < DOUBT_MS;
+  }
+  /** Take the sessions, or keep them. False while another server has them, or when the board cannot be written. */
+  claim() {
+    try {
+      if (!fs19.existsSync(this.board)) return false;
+      const current = this.read();
+      if (current?.pid === process.pid && Date.now() - current.at < RENEW_MS) return true;
+      return withLock(this.lock, () => {
+        const owner = this.read();
+        if (this.taken(owner)) return false;
+        this.write({ pid: process.pid, at: Date.now(), sessions: owner?.pid === process.pid ? owner.sessions : [] });
+        return true;
+      });
+    } catch {
+      return false;
+    }
+  }
+  /** Tell the other servers how the sessions are doing. */
+  publish(sessions) {
+    try {
+      const owner = this.read();
+      if (owner?.pid !== process.pid || JSON.stringify(owner.sessions) === JSON.stringify(sessions)) return;
+      this.write({ pid: process.pid, at: Date.now(), sessions });
+    } catch {
+    }
+  }
+  /** What the owner says about the sessions when it is another server, else null. */
+  elsewhere() {
+    const owner = this.read();
+    return owner && this.taken(owner) ? owner.sessions : null;
+  }
+  release() {
+    if (this.read()?.pid === process.pid) fs19.rmSync(this.file, { force: true });
+  }
+};
+
+// src/server/folder-runner.ts
 var DEFAULT_MAX_SESSIONS = 3;
 var POLL_MS2 = 15e3;
 var RETRY_MS2 = 3e4;
@@ -4816,11 +5123,12 @@ var BACKOFF_MS = 5 * 6e4;
 var STOP_GRACE_MS2 = 1e4;
 function folderPrompt(folder, cli) {
   const next = `${cli} next --folder ${folder.id}`;
+  const main2 = folder.id === MAIN_SESSION;
   return [
-    `You are the dedicated Claude session for the Ticketrail folder "${folder.name}". The board started you; nobody is watching a terminal.`,
+    main2 ? "You are the main Claude session of this project's Ticketrail board. You work the cards without a folder and those in folders without their own session. The board started you; nobody is watching a terminal." : `You are the dedicated Claude session for the Ticketrail folder "${folder.name}". The board started you; nobody is watching a terminal.`,
     "Follow the `ticketrail` skill for how to work a card (plan vs implement, Investigation and Question types, attachments, related cards, agents, log, ask, done, fail).",
     `Loop: run \`${next}\`. If it says "claimed", work that card to the end (finish with plan, done or fail), then run it again.`,
-    'When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start `wait`, do not poll: the board starts you again when this folder gets its next card.',
+    `When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start \`wait\`, do not poll: the board starts you again when ${main2 ? "the next card is waiting" : "this folder gets its next card"}.`,
     `Only ever claim with exactly \`--folder ${folder.id}\`. Never run next or wait without it.`,
     `Run every ticketrail command as a Bash call of its own, starting with \`${cli}\` and never chained with && or pipes: those run without asking, while anything else waits for the user to approve it on the card. Pass plan and summary text with --text "..." rather than through a temporary file.`,
     'For anything that is the user\'s decision, use `ticketrail ask <id> "..." --option ... --wait` so it shows on the card; never AskUserQuestion or plan mode.'
@@ -4831,53 +5139,98 @@ var FolderRunner = class {
   options;
   runs = /* @__PURE__ */ new Map();
   errors = /* @__PURE__ */ new Map();
+  waits = /* @__PURE__ */ new Map();
+  owner;
+  recovered = false;
   timer = null;
   closed = false;
   constructor(store, options = {}) {
     this.store = store;
     this.options = options;
+    this.owner = new SessionsOwner(store);
   }
-  /** Put back what a previous server left half done, then start looking for work. */
+  /** Start looking for work. The first look puts back what a previous server left half done. */
   start() {
-    this.recover();
     this.tick();
     this.timer = setInterval(() => this.tick(), this.options.pollMs ?? POLL_MS2);
     this.timer.unref?.();
     return this;
   }
-  /** What the board shows: one entry per own-session folder. */
+  /** What the board shows: one entry per session that is on, the main one first. */
   states() {
-    return this.store.folders().filter((f) => f.ownSession || this.runs.has(f.id)).map((f) => this.stateOf(f.id));
+    const elsewhere = this.owner.elsewhere();
+    if (elsewhere) return elsewhere;
+    return this.sessions().filter((f) => f.ownSession || this.runs.has(f.id)).map((f) => this.stateOf(f.id));
+  }
+  sessions() {
+    return [this.store.main(), ...this.store.folders()];
   }
   stateOf(id) {
     const run3 = this.runs.get(id);
     if (run3) return { folder: id, status: "running", pid: run3.child.pid ?? null, since: run3.startedAt, lastError: null };
     const error = this.errors.get(id);
     if (error) return { folder: id, status: "error", pid: null, since: error.at, lastError: error.message };
-    return { folder: id, status: "idle", pid: null, since: null, lastError: null };
+    const waitsFor = this.waits.get(id);
+    return { folder: id, status: "idle", pid: null, since: null, lastError: null, ...waitsFor ? { waitsFor } : {} };
   }
-  /** Look for folders with work and no session, and start what the cap allows. */
+  /** Look for sessions with cards waiting that do not run, and start what the cap allows. */
   tick() {
-    if (this.closed) return;
+    if (this.closed || !this.owner.claim()) return;
+    if (!this.recovered) {
+      this.recovered = true;
+      this.recover();
+    }
+    this.look();
+    this.owner.publish(this.states());
+  }
+  look() {
     this.stopPulled();
     let folders;
     let tasks;
     try {
-      folders = this.store.folders();
-      if (!folders.some((f) => f.ownSession)) return;
+      this.store.admitMain();
+      folders = this.sessions();
       tasks = this.store.list().filter((t) => t.column === "plan" || t.column === "implement");
     } catch {
       return;
     }
     this.forgetOldModels(folders);
     const max = this.options.maxSessions ?? DEFAULT_MAX_SESSIONS;
+    const before = JSON.stringify([...this.waits]);
+    this.waits.clear();
     for (const folder of folders) {
       if (!folder.ownSession || this.runs.has(folder.id)) continue;
-      if (this.runs.size >= max) break;
+      const { mine, terminal } = this.waiting(folder, tasks);
+      if (!mine.length) {
+        if (terminal) this.waits.set(folder.id, "terminal");
+        continue;
+      }
+      if (this.runs.size >= max) {
+        this.waits.set(folder.id, "slot");
+        continue;
+      }
       if (this.backingOff(folder.id)) continue;
-      const who = { worker: folderWorkerName(folder), folder: folder.id, match: () => true };
-      if (!tasks.some((t) => mayClaim(t, folders, who))) continue;
       this.launch(folder);
+    }
+    if (JSON.stringify([...this.waits]) !== before) this.changed();
+  }
+  /** The cards this session would claim right now, by the rules `next` uses; `terminal`: some are left to a worker there. */
+  waiting(folder, queued) {
+    const folders = this.store.folders();
+    const who = { worker: folderWorkerName(folder), folder: folder.id, match: () => true };
+    const mine = queued.filter((t) => mayClaim(t, folders, who));
+    if (folder.id !== MAIN_SESSION || !mine.length) return { mine, terminal: false };
+    const theirs = terminalClaims(this.store, folders);
+    const left = mine.filter((t) => !theirs(t));
+    return { mine: left, terminal: left.length < mine.length };
+  }
+  /** Could this session still have taken a card? A board that cannot be read: no. */
+  hasWork(folderId) {
+    try {
+      const folder = this.store.sessionFolder(folderId);
+      return Boolean(folder?.ownSession && this.waiting(folder, this.store.list().filter((t) => t.column === "plan" || t.column === "implement")).mine.length);
+    } catch {
+      return false;
     }
   }
   /**
@@ -4900,7 +5253,12 @@ var FolderRunner = class {
   /** Stop a folder's session. Its card goes back to the lane it came from. */
   stop(folderId) {
     const run3 = this.runs.get(folderId);
-    if (!run3) return false;
+    if (!run3) {
+      if (this.owner.elsewhere()?.some((s) => s.folder === folderId && s.status === "running")) {
+        throw refuse(409, "Another Ticketrail server on this computer runs this session. Stop it on the board that server shows.");
+      }
+      return false;
+    }
     run3.stopped = true;
     run3.child.kill("SIGTERM");
     const force = setTimeout(() => run3.child.kill("SIGKILL"), STOP_GRACE_MS2);
@@ -4918,6 +5276,7 @@ var FolderRunner = class {
       })
     );
     await Promise.all(exits);
+    this.owner.release();
   }
   /** Another model was chosen since a folder failed: that error is settled, and there is nothing to wait for. */
   forgetOldModels(folders) {
@@ -4968,17 +5327,17 @@ var FolderRunner = class {
       "stream-json",
       "--verbose"
     ];
-    const logDir = path19.join(this.store.paths.runtime, "folder-runs");
-    const logFile = path19.join(logDir, `${folder.id}.log`);
+    const logDir = path21.join(this.store.paths.runtime, "folder-runs");
+    const logFile = path21.join(logDir, `${folder.id}.log`);
     let log = null;
     let from2 = 0;
     try {
-      fs18.mkdirSync(logDir, { recursive: true });
-      log = fs18.openSync(logFile, "a");
-      fs18.writeSync(log, `
+      fs20.mkdirSync(logDir, { recursive: true });
+      log = fs20.openSync(logFile, "a");
+      fs20.writeSync(log, `
 --- ${(/* @__PURE__ */ new Date()).toISOString()} ${resume ? "resume" : "new"} session ${sessionId}${model ? ` on ${model}` : ""}
 `);
-      from2 = fs18.fstatSync(log).size;
+      from2 = fs20.fstatSync(log).size;
     } catch {
       log = null;
     }
@@ -4992,7 +5351,7 @@ var FolderRunner = class {
         env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights) }
       });
     } catch (err) {
-      if (log !== null) fs18.closeSync(log);
+      if (log !== null) fs20.closeSync(log);
       this.fault(folder.id, `Could not start Claude Code: ${err.message}`, folder.model);
       return;
     }
@@ -5011,7 +5370,7 @@ var FolderRunner = class {
     this.changed();
     child.stderr?.on("data", (chunk) => {
       run3.stderr = (run3.stderr + chunk.toString()).slice(-4e3);
-      if (log !== null) fs18.writeSync(log, chunk);
+      if (log !== null) fs20.writeSync(log, chunk);
     });
     let finished = false;
     const done = (code, error) => {
@@ -5019,9 +5378,9 @@ var FolderRunner = class {
       finished = true;
       if (log !== null) {
         try {
-          fs18.writeSync(log, `--- exited ${error ? error.message : `with code ${code}`}
+          fs20.writeSync(log, `--- exited ${error ? error.message : `with code ${code}`}
 `);
-          fs18.closeSync(log);
+          fs20.closeSync(log);
         } catch {
         }
       }
@@ -5036,18 +5395,19 @@ var FolderRunner = class {
     let reason = error?.message ?? (code === 0 ? null : failureOf(run3.log, run3.model)) ?? lastLine(run3.stderr) ?? `Claude Code exited with code ${code}.`;
     for (const task of this.held(folder.id, run3)) {
       if (run3.stopped || this.closed) {
-        this.requeue(task, run3.stopped && !this.closed ? `Folder ${folder.name}'s session was stopped.` : "The board stopped while this card was being worked.");
+        this.requeue(task, run3.stopped && !this.closed ? `${sessionLabel(folder)} was stopped.` : "The board stopped while this card was being worked.");
+        if (folder.id === MAIN_SESSION && run3.stopped && !this.closed) this.hold(task);
       } else {
         try {
-          this.store.fail(task.id, `Folder ${folder.name}'s session ended before finishing this card. ${reason}`.trim());
+          this.store.fail(task.id, `${sessionLabel(folder)} ended before finishing this card. ${reason}`.trim());
         } catch {
         }
       }
     }
     let ok = run3.stopped || this.closed || code === 0 && !error;
-    if (ok && !run3.stopped && !this.closed && !this.rightsChanged(folder.id, run3) && !this.claimedSince(folder.id, run3)) {
+    if (ok && !run3.stopped && !this.closed && !this.rightsChanged(folder.id, run3) && !this.claimedSince(folder.id, run3) && this.hasWork(folder.id)) {
       ok = false;
-      reason = "The folder session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.";
+      reason = "The session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.";
     }
     if (ok) this.errors.delete(folder.id);
     else this.fault(folder.id, reason, run3.model);
@@ -5058,7 +5418,7 @@ var FolderRunner = class {
   held(folderId, run3) {
     try {
       return this.store.list().filter(
-        (t) => t.column === "in-progress" && t.folder === folderId && (t.session ? t.session.id === run3.sessionId : t.claimedBy === run3.worker)
+        (t) => t.column === "in-progress" && (folderId === MAIN_SESSION || t.folder === folderId) && (t.session ? t.session.id === run3.sessionId : t.claimedBy === run3.worker)
       );
     } catch {
       return [];
@@ -5067,7 +5427,7 @@ var FolderRunner = class {
   /** `next` hands a session with outdated rights or another model no card, so that it ends and starts again with the new ones. */
   rightsChanged(folderId, run3) {
     try {
-      const folder = this.store.folders().find((f) => f.id === folderId);
+      const folder = this.store.sessionFolder(folderId);
       return Boolean(folder && rightsKey(folder) !== run3.rights);
     } catch {
       return false;
@@ -5076,9 +5436,15 @@ var FolderRunner = class {
   /** Did this run claim any card? A claim stamps startedAt and the worker name on it. */
   claimedSince(folderId, run3) {
     try {
-      return this.store.list().some((t) => t.folder === folderId && t.claimedBy === run3.worker && t.startedAt !== null && t.startedAt >= run3.startedAt);
+      return this.store.list().some((t) => (folderId === MAIN_SESSION || t.folder === folderId) && t.claimedBy === run3.worker && t.startedAt !== null && t.startedAt >= run3.startedAt);
     } catch {
       return true;
+    }
+  }
+  hold(task) {
+    try {
+      this.store.holdStopped(task.id);
+    } catch {
     }
   }
   requeue(task, why) {
@@ -5092,7 +5458,7 @@ var FolderRunner = class {
   recover() {
     let folders;
     try {
-      folders = this.store.folders();
+      folders = this.sessions();
     } catch {
       return;
     }
@@ -5116,14 +5482,14 @@ var FolderRunner = class {
 };
 
 // src/core/board-chat.ts
-import fs19 from "fs";
-import path20 from "path";
+import fs21 from "fs";
+import path22 from "path";
 var MAX_CARD_IDEAS = 5;
 var MAX_MESSAGES = 200;
 var BoardChat = class {
   constructor(store) {
     this.store = store;
-    this.file = path20.join(store.paths.runtime, "board-chat.json");
+    this.file = path22.join(store.paths.runtime, "board-chat.json");
   }
   store;
   file;
@@ -5185,10 +5551,10 @@ var BoardChat = class {
     });
   }
   update(change2) {
-    return withLock(path20.join(this.store.paths.locks, "board-chat.lock"), () => {
+    return withLock(path22.join(this.store.paths.locks, "board-chat.lock"), () => {
       const chat = this.read();
       const result = change2(chat);
-      fs19.mkdirSync(path20.dirname(this.file), { recursive: true });
+      fs21.mkdirSync(path22.dirname(this.file), { recursive: true });
       writeJsonAtomic(this.file, chat);
       return result;
     });
@@ -5509,7 +5875,7 @@ function isQuote(quote, said) {
 // src/server/chat-runner.ts
 import { spawn as nodeSpawn3 } from "child_process";
 import { createHash, randomUUID as randomUUID2 } from "crypto";
-import path21 from "path";
+import path23 from "path";
 var BOARD_CHAT = "board";
 var CHAT_TOOLS = "Read,Grep,Glob";
 var DEFAULT_MAX_RUNS = 2;
@@ -5713,7 +6079,7 @@ ${fresh.map((m) => m.line).join("\n\n")}`,
     child.stderr?.on("data", (chunk) => stderr = (stderr + chunk).slice(-4e3));
     let result = null;
     let buffer = "";
-    const read = (text) => {
+    const read2 = (text) => {
       let record;
       try {
         record = JSON.parse(text);
@@ -5732,14 +6098,14 @@ ${fresh.map((m) => m.line).join("\n\n")}`,
     child.stdout?.on("data", (chunk) => {
       const lines = (buffer + chunk).split("\n");
       buffer = lines.pop();
-      for (const l of lines) read(l);
+      for (const l of lines) read2(l);
     });
     let finished = false;
     const done = (code, error) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      if (buffer.trim()) read(buffer);
+      if (buffer.trim()) read2(buffer);
       this.runs.delete(id);
       this.finished(id, run3, result, error?.message ?? lastLine(stderr) ?? `Claude Code exited with code ${code}.`);
     };
@@ -5898,8 +6264,8 @@ function activityOf(record, root) {
   if (!tool) return null;
   const input = tool.input ?? {};
   if (tool.name === "Read" && typeof input.file_path === "string") {
-    const relative2 = path21.relative(root, input.file_path);
-    return `Reading ${relative2 && !relative2.startsWith("..") ? relative2 : path21.basename(input.file_path)}`;
+    const relative2 = path23.relative(root, input.file_path);
+    return `Reading ${relative2 && !relative2.startsWith("..") ? relative2 : path23.basename(input.file_path)}`;
   }
   if (tool.name === "Grep" || tool.name === "Glob") return "Searching the project";
   return tool.name === "StructuredOutput" ? "Writing" : null;
@@ -5965,7 +6331,7 @@ function describeBoard(store) {
     ...field("Waiting for the user to answer", pendingQuestion(t)?.text, max)
   ].join("\n");
   const intro = `# Board "${store.projectName()}"
-Each card is a JSON file: ${path21.join(store.paths.tasks, "<id>.json")}, with its full description, plan, result, messages and activity. Finished cards are only named here.`;
+Each card is a JSON file: ${path23.join(store.paths.tasks, "<id>.json")}, with its full description, plan, result, messages and activity. Finished cards are only named here.`;
   const folderText = folderLine(store);
   const context = standing(contextText(store, { folder: null }, CONTEXT_TEXT_LIMIT));
   const short = (value) => digest(JSON.stringify(value)).slice(0, 10);
@@ -6039,6 +6405,7 @@ function snapshot(store, runner, chat) {
     boardChat: new BoardChat(store).read().messages,
     columns: COLUMNS.map((id) => ({ id, label: COLUMN_LABELS[id], hint: COLUMN_HINTS[id] })),
     folders: store.folders(),
+    main: store.main(),
     tasks: store.list(),
     workers: presenceOf(store, runner)
   };
@@ -6071,7 +6438,7 @@ function localOnly(req) {
 }
 function refuseRemoteSession(res) {
   sendJson(res, 403, {
-    error: "A folder session runs Claude Code on the machine serving the board. Turn it on from a browser on that machine."
+    error: "This session runs Claude Code on the machine serving the board. Change it from a browser on that machine."
   });
 }
 function mayGrant(req) {
@@ -6109,8 +6476,12 @@ async function startServer(store, options = {}) {
     watch(id, target);
     return runner;
   };
+  const tellSessions = (target) => {
+    const id = projectId(target.root);
+    hub.broadcastWorkers(id, presenceOf(target, runners.get(id)));
+  };
   const tellBoardChat = (target) => hub.broadcastBoardChat(projectId(target.root), new BoardChat(target).read().messages);
-  const chatFor = (target) => {
+  const chatFor = ({ base: target }) => {
     const id = projectId(target.root);
     let chat = chats.get(id);
     if (!chat) {
@@ -6123,7 +6494,7 @@ async function startServer(store, options = {}) {
     }
     return chat;
   };
-  const memoryFor = (target) => {
+  const memoryFor = ({ base: target }) => {
     const id = projectId(target.root);
     const runner = memories.get(id) ?? new MemoryRunner(target, options.memory);
     memories.set(id, runner);
@@ -6135,7 +6506,7 @@ async function startServer(store, options = {}) {
   };
   const ensureRunner = (id, target) => {
     try {
-      if (target.folders().some((f) => f.ownSession)) runnerFor(id, target);
+      runnerFor(id, target);
     } catch {
     }
   };
@@ -6188,7 +6559,7 @@ async function startServer(store, options = {}) {
           error: `Unknown project "${ctx.params.pid}". Register it with: ticketrail projects add <path>`
         });
       }
-      return handler(resolved, ctx);
+      return handler(isLoopback(ctx.req) ? resolved : resolved.asRemote(), ctx);
     };
   };
   router.get(
@@ -6211,14 +6582,15 @@ async function startServer(store, options = {}) {
     const body = await readJsonBody(req);
     const raw = typeof body?.path === "string" ? body.path.trim() : "";
     if (!raw) return sendJson(res, 400, { error: "A folder path is required" });
-    const root = path22.resolve(raw.startsWith("~") ? raw.replace(/^~/, os6.homedir()) : raw);
-    if (!fs20.existsSync(root)) return sendJson(res, 400, { error: `No such folder: ${root}` });
-    if (!fs20.statSync(root).isDirectory()) return sendJson(res, 400, { error: `Not a folder: ${root}` });
+    const root = path24.resolve(raw.startsWith("~") ? raw.replace(/^~/, os6.homedir()) : raw);
+    if (!fs22.existsSync(root)) return sendJson(res, 400, { error: `No such folder: ${root}` });
+    if (!fs22.statSync(root).isDirectory()) return sendJson(res, 400, { error: `Not a folder: ${root}` });
     const created = !isBoard(root);
     if (created) initBoard(root);
     const record = addProject(root);
     const id = projectId(root);
     stores.delete(id);
+    storeFor(id);
     sendJson(res, created ? 201 : 200, {
       created,
       project: { ...describeProject(record), isDefault: id === defaultId }
@@ -6246,6 +6618,11 @@ async function startServer(store, options = {}) {
     }
     removeProject(record.id);
     stores.delete(record.id);
+    const runner = runners.get(record.id);
+    runners.delete(record.id);
+    await runner?.close();
+    clearInterval(presencePolls.get(record.id));
+    presencePolls.delete(record.id);
     const watcher = watchers.get(record.id);
     if (watcher) {
       await watcher.stop();
@@ -6350,7 +6727,6 @@ async function startServer(store, options = {}) {
       const body = await readJsonBody(req);
       if (body.ownSession === true && !isLoopback(req)) return refuseRemoteSession(res);
       sendJson(res, 201, s.createFolder({ name: body.name, color: body.color, ownSession: body.ownSession }));
-      ensureRunner(projectId(s.root), s);
       nudge(projectId(s.root));
     })
   );
@@ -6358,7 +6734,8 @@ async function startServer(store, options = {}) {
     "/api/projects/:pid/folders/:fid",
     board(async (s, { req, res, params }) => {
       const { sessionId: _ignored, ...body } = await readJsonBody(req) ?? {};
-      if ((body.ownSession === true || body.permissionMode !== void 0) && !isLoopback(req)) {
+      const main2 = params.fid === MAIN_SESSION;
+      if ((main2 || body.ownSession === true || body.permissionMode !== void 0) && !isLoopback(req)) {
         return refuseRemoteSession(res);
       }
       if (body.addRule !== void 0 || body.removeRule !== void 0) {
@@ -6374,14 +6751,14 @@ async function startServer(store, options = {}) {
           const cli = (options.folderRunner || void 0)?.cli ?? cliCommand(s.root);
           if (body.addRule.list !== "allow" && catchesCommand(rule, cli)) {
             return sendJson(res, 400, {
-              error: `${rule} would also stop the board's own commands, and the folder's session could not work any more. Name the commands you mean.`
+              error: `${rule} would also stop the board's own commands, and the session could not work any more. Name the commands you mean.`
             });
           }
           body.addRule = { list: body.addRule.list, rule };
         }
       }
       sendJson(res, 200, s.updateFolder(params.fid, body));
-      ensureRunner(projectId(s.root), s);
+      tellSessions(s);
       nudge(projectId(s.root));
     })
   );
@@ -6390,6 +6767,18 @@ async function startServer(store, options = {}) {
     board((s, { res, params }) => {
       const runner = runners.get(projectId(s.root));
       sendJson(res, 200, { stopped: runner?.stop(params.fid) ?? false });
+    })
+  );
+  router.post(
+    "/api/projects/:pid/main-session/start",
+    board(async (s, { req, res }) => {
+      if (!isLoopback(req)) return refuseRemoteSession(res);
+      const { cards } = await readJsonBody(req) ?? {};
+      if (cards !== void 0 && !(Array.isArray(cards) && cards.every((c) => typeof c === "string"))) {
+        return sendJson(res, 400, { error: '"cards" must be an array of card ids' });
+      }
+      sendJson(res, 200, { released: s.release(cards) });
+      nudge(projectId(s.root));
     })
   );
   router.delete(
@@ -6677,19 +7066,19 @@ async function startServer(store, options = {}) {
   router.get(
     "/api/projects/:pid/files/:fileId",
     board((s, { res, url: url2, params }) => {
-      const dir = path22.resolve(s.paths.files);
-      const file = path22.resolve(dir, params.fileId);
-      if (!file.startsWith(dir) || !fs20.existsSync(file)) {
+      const dir = path24.resolve(s.paths.files);
+      const file = path24.resolve(dir, params.fileId);
+      if (!file.startsWith(dir) || !fs22.existsSync(file)) {
         return sendJson(res, 404, { error: "No such file" });
       }
       const known = s.list().flatMap((t) => t.attachments).find((a) => a.id === params.fileId);
       res.writeHead(200, {
-        "content-type": known?.mime ?? mimeForExtension(path22.extname(file)),
-        "content-length": fs20.statSync(file).size,
+        "content-type": known?.mime ?? mimeForExtension(path24.extname(file)),
+        "content-length": fs22.statSync(file).size,
         "cache-control": "private, max-age=31536000, immutable",
         ...url2.searchParams.has("download") && known ? { "content-disposition": `attachment; filename="${known.name.replace(/"/g, "")}"` } : {}
       });
-      fs20.createReadStream(file).pipe(res);
+      fs22.createReadStream(file).pipe(res);
     })
   );
   router.get("/api/board", board((s, { req, res }) => sendJson(res, 200, snap(s, req))));
@@ -6739,8 +7128,8 @@ async function startServer(store, options = {}) {
   });
   const actualPort = server.address().port;
   const url = `http://localhost:${actualPort}`;
-  fs20.mkdirSync(store.paths.runtime, { recursive: true });
-  fs20.writeFileSync(store.paths.serverInfo, JSON.stringify({ pid: process.pid, port: actualPort, url }, null, 2));
+  fs22.mkdirSync(store.paths.runtime, { recursive: true });
+  fs22.writeFileSync(store.paths.serverInfo, JSON.stringify({ pid: process.pid, port: actualPort, url }, null, 2));
   const close = async () => {
     for (const timer of tickTimers.values()) clearTimeout(timer);
     tickTimers.clear();
@@ -6755,8 +7144,8 @@ async function startServer(store, options = {}) {
     presencePolls.clear();
     await new Promise((resolve) => server.close(() => resolve()));
     try {
-      const current = JSON.parse(fs20.readFileSync(store.paths.serverInfo, "utf8"));
-      if (current.pid === process.pid) fs20.rmSync(store.paths.serverInfo, { force: true });
+      const current = JSON.parse(fs22.readFileSync(store.paths.serverInfo, "utf8"));
+      if (current.pid === process.pid) fs22.rmSync(store.paths.serverInfo, { force: true });
     } catch {
     }
   };
@@ -6792,13 +7181,13 @@ async function serveCommand(store, args) {
 }
 
 // src/cli/commands/board.ts
-import fs23 from "fs";
+import fs25 from "fs";
 
 // src/cli/io.ts
-import fs21 from "fs";
+import fs23 from "fs";
 function readStdin() {
   try {
-    return fs21.readFileSync(0, "utf8");
+    return fs23.readFileSync(0, "utf8");
   } catch {
     return "";
   }
@@ -6806,7 +7195,7 @@ function readStdin() {
 function textInput(args, positional, fileFlags = ["file"]) {
   const file = flagString(args, ...fileFlags);
   if (file === "-") return readStdin().trim();
-  if (file) return fs21.readFileSync(file, "utf8").trim();
+  if (file) return fs23.readFileSync(file, "utf8").trim();
   const text = flagString(args, "text");
   if (text) return text.trim();
   if (positional.length) return positional.join(" ").trim();
@@ -6821,8 +7210,8 @@ function printJson(value) {
 }
 
 // src/cli/commands/attach.ts
-import fs22 from "fs";
-import path23 from "path";
+import fs24 from "fs";
+import path25 from "path";
 function withPaths(store, task) {
   return {
     ...task,
@@ -6841,6 +7230,7 @@ function forWorker(store, task) {
     waiting: _waiting,
     cancelRequested: _cancelRequested,
     archived: _archived,
+    hold: _hold,
     model: _model,
     createdAt: _createdAt,
     updatedAt: _updatedAt,
@@ -6885,13 +7275,13 @@ function attachCommand(store, args, positional) {
   }
   const added = [];
   for (const file of files) {
-    if (!fs22.existsSync(file)) throw new Error(`No such file: ${file}`);
-    const stat = fs22.statSync(file);
+    if (!fs24.existsSync(file)) throw new Error(`No such file: ${file}`);
+    const stat = fs24.statSync(file);
     if (stat.isDirectory()) throw new Error(`${file} is a directory`);
     const { attachment } = store.attach(id, {
-      name: path23.basename(file),
-      mime: mimeForExtension(path23.extname(file)),
-      data: fs22.readFileSync(file),
+      name: path25.basename(file),
+      mime: mimeForExtension(path25.extname(file)),
+      data: fs24.readFileSync(file),
       addedBy: flagBool(args, "as-user") ? "user" : "claude"
     });
     added.push(attachment);
@@ -6920,7 +7310,7 @@ function addCommand(store, args, positional) {
     );
   }
   const descriptionFile = flagString(args, "description-file");
-  const description = descriptionFile ? descriptionFile === "-" ? textInput(args, [], ["description-file"]) : fs23.readFileSync(descriptionFile, "utf8") : flagString(args, "description") ?? "";
+  const description = descriptionFile ? descriptionFile === "-" ? textInput(args, [], ["description-file"]) : fs25.readFileSync(descriptionFile, "utf8") : flagString(args, "description") ?? "";
   const column = flagString(args, "column");
   if (column && !isColumn(column)) throw new Error(`Unknown column "${column}". One of: ${COLUMNS.join(", ")}`);
   const task = store.create({
@@ -7060,7 +7450,7 @@ function moveCommand(store, positional) {
 }
 function statusCommand(store) {
   const tasks = store.list();
-  const server = fs23.existsSync(store.paths.serverInfo) ? JSON.parse(fs23.readFileSync(store.paths.serverInfo, "utf8")) : null;
+  const server = fs25.existsSync(store.paths.serverInfo) ? JSON.parse(fs25.readFileSync(store.paths.serverInfo, "utf8")) : null;
   console.log(`Ticketrail \xB7 ${store.root}`);
   console.log(server ? `  server ${server.url} (pid ${server.pid})` : "  server not running \u2014 ticketrail serve");
   console.log("");
@@ -7091,7 +7481,7 @@ function folderCommand(store, args, positional) {
   const [action, ref, ...rest] = positional;
   const usage = 'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | session <folder> on|off|reset | model <folder> <name>|default | remove <folder>';
   const resolve = () => {
-    const found = ref ? store.findFolder(ref) : null;
+    const found = ref === MAIN_SESSION ? store.main() : ref ? store.findFolder(ref) : null;
     if (!found) throw new Error(ref ? `No folder "${ref}"` : usage);
     return found;
   };
@@ -7120,6 +7510,7 @@ function folderCommand(store, args, positional) {
       const changes = state === "reset" ? { resetSession: true } : { ownSession: state === "on" };
       const folder = store.updateFolder(resolve().id, changes);
       if (state === "reset") return console.log(`folder "${folder.name}": its next session starts fresh`);
+      if (folder.id === MAIN_SESSION) return console.log(folder.ownSession ? "the main session is on: queued cards start by themselves" : "the main session is off: cards wait for /ticketrail-work");
       return console.log(`folder "${folder.name}" ${folder.ownSession ? "now runs in its own session" : "is worked by any worker again"}`);
     }
     case "model": {
@@ -7127,7 +7518,7 @@ function folderCommand(store, args, positional) {
       if (!model) throw new Error(usage);
       const folder = store.updateFolder(resolve().id, { model });
       const on = folder.model ? `on ${folder.model}` : "on the model set in Claude Code";
-      return console.log(`folder "${folder.name}": its own session runs ${on}, from its next card on`);
+      return console.log(`${folder.id === MAIN_SESSION ? "the main session" : `folder "${folder.name}": its own session`} runs ${on}, from its next card on`);
     }
     case "remove": {
       const folder = resolve();
@@ -7152,12 +7543,12 @@ function fileCommand(store, positional) {
 }
 
 // src/cli/commands/projects.ts
-import path24 from "path";
+import path26 from "path";
 function projectsCommand(args, positional) {
   const [action, target] = positional;
   if (action === "add") {
     if (!target) throw new Error("Usage: ticketrail projects add <path>");
-    const root = path24.resolve(target);
+    const root = path26.resolve(target);
     if (!isBoard(root)) {
       throw new Error(`${root} has no board. Run "ticketrail init" there first.`);
     }
@@ -7342,18 +7733,24 @@ function describeTool2(name2, input) {
 function permit(decision) {
   return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } };
 }
-function grantStanding(store, card, input, grant, cardFolder) {
+var named = (folder) => folder.id === MAIN_SESSION ? "the main session" : `folder ${folder.name}`;
+function rightsOwner(store, card, session) {
+  const main2 = store.main();
+  if (session && main2.sessionId === session) return main2;
+  return store.folders().find((f) => f.id === card.folder && f.ownSession) ?? null;
+}
+function grantStanding(store, card, input, grant, owner) {
   const texts = grant.rules.map(ruleText);
   const { what } = grant;
   try {
-    const folder = store.keepGrant(grant.scope, texts, { folder: card.folder, session: input.session_id ?? "" });
+    const folder = store.keepGrant(grant.scope, texts, { folder: owner?.id ?? null, session: input.session_id ?? "" });
     store.activity(
       card.id,
-      grant.scope === "folder" ? `You allowed for folder ${folder.name} from now on: ${what}` : `You allowed for this session${folder ? ` of folder ${folder.name}` : ""}: ${what}`
+      grant.scope === "folder" ? `You allowed for ${named(folder)} from now on: ${what}` : `You allowed for this session${folder ? ` of ${named(folder)}` : ""}: ${what}`
     );
     const updates = [{ type: "addRules", rules: grant.rules, behavior: "allow", destination: "session" }];
     if (texts.includes("Bash")) {
-      const except = { ask: cardFolder?.rules.ask ?? SENSITIVE_RULES, deny: cardFolder?.rules.deny ?? [] };
+      const except = { ask: owner?.rules.ask ?? SENSITIVE_RULES, deny: owner?.rules.deny ?? [] };
       for (const behavior of ["ask", "deny"]) {
         const rules = except[behavior].map(parseRule);
         if (rules.length) updates.push({ type: "addRules", rules, behavior, destination: "session" });
@@ -7367,8 +7764,11 @@ function grantStanding(store, card, input, grant, cardFolder) {
 }
 async function permissionOnBoard(store, card, input, timeoutMs2) {
   const name2 = input.tool_name ?? "a tool";
-  const folder = card.folder ? store.folders().find((f) => f.id === card.folder && f.ownSession) ?? null : null;
-  const grants = grantsFor({ tool: name2, suggestions: input.permission_suggestions }, { root: store.root, folder });
+  const folder = rightsOwner(store, card, input.session_id);
+  const grants = grantsFor(
+    { tool: name2, suggestions: input.permission_suggestions },
+    { root: store.root, folder: folder && { name: folder.name, rules: folder.rules, main: folder.id === MAIN_SESSION } }
+  );
   const { messages } = store.askAll(
     card.id,
     [
@@ -7490,7 +7890,9 @@ async function hookCommand(args, positional) {
     const root = findRoot(input.cwd || process.cwd());
     if (!root) return;
     const seconds = flagNumber(args, "timeout", DEFAULT_WAIT_S);
-    const output = await runHook(new Store(root), event, input, { timeoutMs: Math.max(1, seconds) * 1e3 });
+    const store = new Store(root);
+    if (input.session_id && store.cardOfSession(input.session_id)) terminalActive(store, { session: input.session_id });
+    const output = await runHook(store, event, input, { timeoutMs: Math.max(1, seconds) * 1e3 });
     if (output) process.stdout.write(`${JSON.stringify(output)}
 `);
   } catch (err) {
@@ -7500,71 +7902,18 @@ async function hookCommand(args, positional) {
 }
 
 // src/cli/commands/work.ts
-import fs25 from "fs";
-
-// src/core/filter.ts
-var KINDS = ["label", "agent", "folder", "type"];
-function emptyFilter() {
-  return { labels: [], agents: [], folders: [], types: [] };
-}
-function isEmptyFilter(filter) {
-  return !filter.labels.length && !filter.agents.length && !filter.folders.length && !filter.types.length;
-}
-function parseFilter(specs, folders) {
-  const filter = emptyFilter();
-  for (const term of specs.flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean)) {
-    const at = term.indexOf(":");
-    const kind = at > 0 ? term.slice(0, at).toLowerCase() : "";
-    const value = at > 0 ? term.slice(at + 1).trim() : "";
-    if (!value || !KINDS.includes(kind)) {
-      throw new Error(`Cannot read the filter "${term}". Use ${KINDS.map((k) => `${k}:<value>`).join(", ")}`);
-    }
-    const none = value.toLowerCase() === "none";
-    if (kind === "label") filter.labels.push(value.toLowerCase());
-    if (kind === "agent") filter.agents.push(none ? null : value);
-    if (kind === "type") {
-      if (!none && !isTaskType(value)) throw new Error(`Unknown type "${value}" in the filter`);
-      filter.types.push(none ? null : value);
-    }
-    if (kind === "folder") {
-      if (none) {
-        filter.folders.push(null);
-        continue;
-      }
-      const folder = folders.find((f) => f.id === value || f.name.toLowerCase() === value.toLowerCase());
-      if (!folder) throw new Error(`No folder "${value}" for the filter`);
-      filter.folders.push(folder.id);
-    }
-  }
-  return filter;
-}
-function matchesFilter(task, filter) {
-  if (filter.labels.length && !task.labels.some((l) => filter.labels.includes(l.toLowerCase()))) return false;
-  if (filter.agents.length && !filter.agents.includes(task.agent ?? null)) return false;
-  if (filter.folders.length && !filter.folders.includes(task.folder ?? null)) return false;
-  if (filter.types.length && !filter.types.includes(task.type ?? null)) return false;
-  return true;
-}
-function describeFilter(filter, folders = []) {
-  const folderName = (id) => id === null ? "none" : folders.find((f) => f.id === id)?.name ?? id;
-  return [
-    ...filter.labels.map((l) => `label:${l}`),
-    ...filter.agents.map((a) => `agent:${a ?? "none"}`),
-    ...filter.folders.map((f) => `folder:${folderName(f)}`),
-    ...filter.types.map((t) => `type:${t ?? "none"}`)
-  ].join(",");
-}
+import fs27 from "fs";
 
 // src/core/news.ts
-import fs24 from "fs";
-import path25 from "path";
+import fs26 from "fs";
+import path27 from "path";
 function markerFile(store, taskId) {
-  return path25.join(store.paths.runtime, "seen", taskId);
+  return path27.join(store.paths.runtime, "seen", taskId);
 }
 function seenSince(store, task) {
   let marker = "";
   try {
-    marker = fs24.readFileSync(markerFile(store, task.id), "utf8").trim();
+    marker = fs26.readFileSync(markerFile(store, task.id), "utf8").trim();
   } catch {
   }
   const start = task.startedAt ?? task.createdAt;
@@ -7584,8 +7933,8 @@ function hasNews(news) {
 function markSeen(store, task) {
   try {
     const file = markerFile(store, task.id);
-    fs24.mkdirSync(path25.dirname(file), { recursive: true });
-    fs24.writeFileSync(file, (/* @__PURE__ */ new Date()).toISOString());
+    fs26.mkdirSync(path27.dirname(file), { recursive: true });
+    fs26.writeFileSync(file, (/* @__PURE__ */ new Date()).toISOString());
   } catch {
   }
 }
@@ -7612,7 +7961,7 @@ Not finished yet: read the above, adjust your work if it changes anything, then 
 function codeChanged(script = process.argv[1]) {
   const stamp2 = () => {
     try {
-      return script ? fs25.statSync(fs25.realpathSync(script)).mtimeMs : null;
+      return script ? fs27.statSync(fs27.realpathSync(script)).mtimeMs : null;
     } catch {
       return null;
     }
@@ -7634,13 +7983,20 @@ function workerSpec(store, args) {
   const folderRef = flagString(args, "folder");
   let folder = null;
   if (folderRef !== void 0) {
-    folder = store.findFolder(folderRef);
+    folder = folderRef === MAIN_SESSION ? store.main() : store.findFolder(folderRef);
     if (!folder) throw new Error(`No folder "${folderRef}" for --folder. See: ticketrail folders`);
     name2 ??= folderWorkerName(folder);
   }
-  const filter = parseFilter(flagList(args, "only"), folders);
-  const parts = [folder ? `folder:${folder.name}` : "", isEmptyFilter(filter) ? "" : describeFilter(filter, folders)].filter(Boolean);
-  return { name: name2, filter: isEmptyFilter(filter) ? null : filter, label: parts.join(",") || null, folder };
+  const only = flagList(args, "only");
+  const filter = parseFilter(only, folders);
+  const parts = [folder && folder.id !== MAIN_SESSION ? `folder:${folder.name}` : "", isEmptyFilter(filter) ? "" : describeFilter(filter, folders)].filter(Boolean);
+  return {
+    name: name2,
+    filter: isEmptyFilter(filter) ? null : filter,
+    label: parts.join(",") || null,
+    folder,
+    terminal: { name: name2, only, folder: folder?.id ?? null }
+  };
 }
 function matcher(spec) {
   const filter = spec.filter;
@@ -7667,10 +8023,12 @@ async function waitCommand(store, args) {
     return implement || plan ? { implement, plan } : null;
   };
   const stop = startHeartbeat(store, { name: spec.name, filter: spec.label, folder: spec.folder?.id ?? null });
+  const leave = terminalWaits(store, spec.terminal);
   let ready;
   try {
     ready = await waitFor(store, probe, seconds === 0 ? Infinity : seconds * 1e3);
   } finally {
+    leave();
     stop();
   }
   touchWorker(store);
@@ -7679,15 +8037,17 @@ async function waitCommand(store, args) {
 }
 function switchedOff(store, spec) {
   if (!spec.folder || envVar("FOLDER_SESSION") !== spec.folder.id) return false;
-  const folder = store.folders().find((f) => f.id === spec.folder.id && f.ownSession);
-  if (!folder) return true;
+  const folder = store.sessionFolder(spec.folder.id);
+  if (!folder?.ownSession) return true;
   const rights = envVar("FOLDER_RIGHTS");
   return rights !== void 0 && rights !== rightsKey(folder);
 }
 function claimWorkable(store, spec) {
   if (switchedOff(store, spec)) return null;
+  const theirs = spec.folder?.id === MAIN_SESSION ? terminalClaims(store, store.folders()) : () => false;
+  const mine = matcher(spec);
   for (; ; ) {
-    const task = store.claimNext({ worker: spec.name, folder: spec.folder?.id ?? null, match: matcher(spec) });
+    const task = store.claimNext({ worker: spec.name, folder: spec.folder?.id ?? null, match: (t) => mine(t) && !theirs(t) });
     if (!task?.agent || agentExists(store.root, task.agent)) return task;
     store.fail(
       task.id,
@@ -7709,10 +8069,12 @@ async function nextCommand(store, args) {
   if (flagBool(args, "wait")) {
     const updated = codeChanged();
     const stop = startHeartbeat(store, { name: spec.name, filter: spec.label, folder: spec.folder?.id ?? null });
+    const leave = terminalWaits(store, spec.terminal);
     let got;
     try {
       got = await waitFor(store, () => updated() ? "updated" : claimWorkable(store, spec), timeoutMs(args));
     } finally {
+      leave();
       stop();
     }
     touchWorker(store);
@@ -7721,6 +8083,7 @@ async function nextCommand(store, args) {
   } else {
     task = claimWorkable(store, spec);
   }
+  terminalOnDuty(store, spec.terminal, task ? "busy" : "between");
   if (!task) return say({ status: "none" });
   const related = relatedContext(store, task);
   const folder = task.folder ? store.findFolder(task.folder) : null;
@@ -7746,7 +8109,7 @@ async function nextCommand(store, args) {
     ...folder ? { folderName: folder.name } : {},
     ...spec.folder ? {
       folderSession: { id: spec.folder.id, name: spec.folder.name },
-      folderSessionNote: `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; cards from other folders never come here. Keep claiming with the same --folder flag.`
+      folderSessionNote: spec.folder.id === MAIN_SESSION ? "This is the board's main session: it takes the cards without a folder and those in folders without their own session. Its earlier cards are in your context. Keep claiming with the same --folder flag." : `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; cards from other folders never come here. Keep claiming with the same --folder flag.`
     } : {},
     ...task.attachments.length ? { attachmentNote: `This card has ${task.attachments.length} file(s). Read each attachments[].path before you start.` } : {},
     ...related.length ? {
@@ -7787,6 +8150,7 @@ function logCommand(store, args, positional) {
   if (!id || !text) throw new Error('Usage: ticketrail log <id> "what you just did" [--kind info|file|test|error]');
   const kind = flagString(args, "kind") ?? "info";
   touchWorker(store);
+  terminalActive(store);
   store.activity(id, text, kind, true);
   const task = store.get(id);
   console.log(`logged to #${task?.number ?? id}`);
@@ -7822,6 +8186,7 @@ async function askCommand(store, args, positional) {
     return answer2 ? { task, answer: answer2 } : null;
   };
   touchWorker(store);
+  terminalActive(store);
   const stop = startHeartbeat(store);
   let result;
   try {
@@ -7830,6 +8195,7 @@ async function askCommand(store, args, positional) {
     stop();
   }
   touchWorker(store);
+  terminalActive(store);
   if (result === "cancelled") {
     return printJson({
       status: "cancelled",
@@ -7865,8 +8231,10 @@ function planCommand(store, args, positional) {
   const plan = textInput(args, rest, ["file", "plan-file"]);
   if (!id || !plan) throw new Error('Usage: ticketrail plan <id> --file <plan.md>  (or --text "..." or - for stdin)');
   touchWorker(store);
+  terminalActive(store);
   refuseWithNews(store, id, "plan");
   const task = store.savePlan(id, plan);
+  terminalActive(store, { duty: "between" });
   console.log(`#${task.number} "${task.title}" -> Planned (${plan.length} chars). Waiting for review.`);
 }
 function doneCommand(store, args, positional) {
@@ -7874,8 +8242,10 @@ function doneCommand(store, args, positional) {
   const result = textInput(args, rest, ["file", "summary-file"]);
   if (!id) throw new Error('Usage: ticketrail done <id> --file <summary.md>  (or --text "..." or - for stdin)');
   touchWorker(store);
+  terminalActive(store);
   refuseWithNews(store, id, "done");
   const task = store.finish(id, result || "Finished.");
+  terminalActive(store, { duty: "between" });
   console.log(`#${task.number} "${task.title}" -> Done.`);
 }
 function failCommand(store, args, positional) {
@@ -7883,7 +8253,9 @@ function failCommand(store, args, positional) {
   const reason = textInput(args, rest);
   if (!id || !reason) throw new Error('Usage: ticketrail fail <id> "why you stopped"');
   touchWorker(store);
+  terminalActive(store);
   const task = store.fail(id, reason);
+  terminalActive(store, { duty: "between" });
   console.log(`#${task.number} "${task.title}" -> User Input. Waiting for the user.`);
 }
 function checkCommand(store, positional) {
@@ -7891,6 +8263,7 @@ function checkCommand(store, positional) {
   const task = id ? store.get(id) : null;
   if (!task) throw new Error(`Usage: ticketrail check <id>`);
   touchWorker(store);
+  terminalActive(store);
   const working = !task.cancelRequested && task.column === "in-progress";
   const news = working ? unseenNews(store, task) : null;
   if (news && hasNews(news)) markSeen(store, task);
@@ -7916,7 +8289,7 @@ Working the board (this is what /ticketrail-work uses):
   wait [--timeout 0]               block until Plan/Implement has a card; never claims (0 = no limit)
     both take --worker <name> and --only <filter> for parallel workers, e.g.
     --worker fe --only label:frontend,type:bug   (label: agent: folder: type:, "none" allowed)
-    --folder <name>: be that folder's own session (the board starts these itself)
+    --folder <name>: be that folder's own session, or main-session (the board starts these itself)
   check <id>                       has the user pulled this card back?          -> JSON
   log <id> "text" [--kind]         append to the card's activity feed
   ask <id> "question" [--wait]     park on User Input, block for the answer     -> JSON

@@ -8,7 +8,7 @@ import type { Folder } from './folder.ts';
 export type BoardEvent =
   | { type: 'created' | 'updated'; id: string; task: Task }
   | { type: 'deleted'; id: string }
-  | { type: 'folders'; folders: Folder[] };
+  | { type: 'folders'; folders: Folder[]; main: Folder };
 
 /**
  * Watches the task folder. Whoever wrote the file -- the server, the CLI, or
@@ -52,7 +52,7 @@ export class BoardWatcher extends EventEmitter {
     });
     const foldersChanged = (file: string) => {
       if (path.resolve(file) !== path.resolve(this.store.paths.folders)) return;
-      this.emit('board', { type: 'folders', folders: this.store.folders() } satisfies BoardEvent);
+      this.emit('board', { type: 'folders', folders: this.store.folders(), main: this.store.main() } satisfies BoardEvent);
     };
     this.dataWatcher.on('add', foldersChanged).on('change', foldersChanged).on('unlink', foldersChanged);
     return this;

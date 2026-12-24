@@ -36,6 +36,12 @@ export interface Paths {
   contextSettings: string;
   /** Summaries of what folder sessions know, `<folder>.json`. Never committed. */
   folderMemory: string;
+  /** There once the main session has looked at the cards that were here before it; see Store.admitMain. */
+  mainAdmitted: string;
+  /** One file per Claude in a terminal that takes cards from this board. */
+  terminals: string;
+  /** Which board server runs this board's sessions. */
+  sessionsOwner: string;
   boardLock: string;
   serverInfo: string;
 }
@@ -56,6 +62,9 @@ export function pathsFor(root: string): Paths {
     context: path.join(data, 'context'),
     contextSettings: path.join(data, 'context', 'settings.json'),
     folderMemory: path.join(data, '.runtime', 'folder-memory'),
+    mainAdmitted: path.join(data, '.runtime', 'main-session-admitted'),
+    terminals: path.join(data, '.runtime', 'terminals'),
+    sessionsOwner: path.join(data, '.runtime', 'sessions-owner.json'),
     boardLock: path.join(data, '.locks', 'board.lock'),
     serverInfo: path.join(data, '.runtime', 'server.json'),
   };

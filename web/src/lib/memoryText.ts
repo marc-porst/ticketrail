@@ -16,6 +16,14 @@ export const MEMORY_NOTICE: Record<Exclude<FolderMemory['status'], 'ready'>, str
   foreign: 'The session noted for this folder was started in another project, so it is not shown. Reset the session under Folders to start a new one.',
 };
 
+/** The same for the main session. */
+export const MAIN_MEMORY_NOTICE: typeof MEMORY_NOTICE = {
+  ...MEMORY_NOTICE,
+  off: 'The main session is switched off. What it remembers is kept for when you switch it on again.',
+  none: 'Nothing remembered yet. The session begins with the first card.',
+  foreign: 'The session noted here was started in another project, so it is not shown. Reset the session to start a new one.',
+};
+
 function onceEach(runs: readonly MemoryRun[]): MemoryRun[] {
   const seen = new Set<string>();
   return runs.filter((r) => {

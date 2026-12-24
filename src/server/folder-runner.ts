@@ -2,20 +2,23 @@ import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Store } from '../core/store.ts';
+import { refuse, type Store } from '../core/store.ts';
 import { isHeld, type Task } from '../core/task.ts';
-import { folderWorkerName, mayClaim, type Folder } from '../core/folder.ts';
+import { folderWorkerName, MAIN_SESSION, mayClaim, sessionLabel, type Folder } from '../core/folder.ts';
 import { configuredModel, findTranscript } from '../core/model.ts';
 import { cliCommand } from '../core/board-init.ts';
 import { failureOf, findClaude, lastLine, NO_CLAUDE } from './claude.ts';
 import { rightsKey, sessionPermissions } from '../core/permissions.ts';
 import type { FolderSessionState } from '../core/presence.ts';
+import { terminalClaims } from '../core/terminal.ts';
+import { SessionsOwner } from './sessions-owner.ts';
 
 export type { FolderSessionState };
 
 /**
- * Runs the Claude session of every folder that has its own session, so
- * nobody has to open a terminal for it. When such a folder has a card
+ * Runs the board's main session and the session of every folder that has its
+ * own, so nobody has to open a terminal. The main one is handled like a
+ * folder that holds every card no other session takes. When one has a card
  * waiting in Plan or Implement, the runner starts
  *
  *   claude -p "<work this folder's cards>" --resume <the folder's session id>
@@ -32,7 +35,7 @@ export interface FolderRunnerOptions {
   claudeBin?: string;
   /** How the child runs ticketrail, e.g. `node /…/dist/cli.js`. */
   cli?: string;
-  /** Most folder sessions of this board running at once. */
+  /** Most sessions of this board running at once, the main one included. */
   maxSessions?: number;
   /** For tests. */
   spawn?: typeof nodeSpawn;
@@ -73,11 +76,15 @@ interface Run {
 /** The instructions a folder session starts with on every run. */
 export function folderPrompt(folder: Folder, cli: string): string {
   const next = `${cli} next --folder ${folder.id}`;
+  const main = folder.id === MAIN_SESSION;
   return [
-    `You are the dedicated Claude session for the Ticketrail folder "${folder.name}". The board started you; nobody is watching a terminal.`,
+    main
+      ? "You are the main Claude session of this project's Ticketrail board. You work the cards without a folder and those in folders without their own session. The board started you; nobody is watching a terminal."
+      : `You are the dedicated Claude session for the Ticketrail folder "${folder.name}". The board started you; nobody is watching a terminal.`,
     'Follow the `ticketrail` skill for how to work a card (plan vs implement, Investigation and Question types, attachments, related cards, agents, log, ask, done, fail).',
     `Loop: run \`${next}\`. If it says "claimed", work that card to the end (finish with plan, done or fail), then run it again.`,
-    'When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start `wait`, do not poll: the board starts you again when this folder gets its next card.',
+    'When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start `wait`, do not poll: ' +
+      `the board starts you again when ${main ? 'the next card is waiting' : 'this folder gets its next card'}.`,
     `Only ever claim with exactly \`--folder ${folder.id}\`. Never run next or wait without it.`,
     `Run every ticketrail command as a Bash call of its own, starting with \`${cli}\` and never chained with && or pipes: ` +
       'those run without asking, while anything else waits for the user to approve it on the card. ' +
@@ -91,29 +98,38 @@ export class FolderRunner {
   private readonly options: FolderRunnerOptions;
   private readonly runs = new Map<string, Run>();
   private readonly errors = new Map<string, { message: string; at: string; failures: number; model: string | null }>();
+  private readonly waits = new Map<string, 'slot' | 'terminal'>();
+  private readonly owner: SessionsOwner;
+  private recovered = false;
   private timer: NodeJS.Timeout | null = null;
   private closed = false;
 
   constructor(store: Store, options: FolderRunnerOptions = {}) {
     this.store = store;
     this.options = options;
+    this.owner = new SessionsOwner(store);
   }
 
-  /** Put back what a previous server left half done, then start looking for work. */
+  /** Start looking for work. The first look puts back what a previous server left half done. */
   start(): this {
-    this.recover();
     this.tick();
     this.timer = setInterval(() => this.tick(), this.options.pollMs ?? POLL_MS);
     this.timer.unref?.();
     return this;
   }
 
-  /** What the board shows: one entry per own-session folder. */
+  /** What the board shows: one entry per session that is on, the main one first. */
   states(): FolderSessionState[] {
-    return this.store
-      .folders()
+    // another server on this machine runs them: it knows
+    const elsewhere = this.owner.elsewhere();
+    if (elsewhere) return elsewhere;
+    return this.sessions()
       .filter((f) => f.ownSession || this.runs.has(f.id))
       .map((f) => this.stateOf(f.id));
+  }
+
+  private sessions(): Folder[] {
+    return [this.store.main(), ...this.store.folders()];
   }
 
   private stateOf(id: string): FolderSessionState {
@@ -121,31 +137,72 @@ export class FolderRunner {
     if (run) return { folder: id, status: 'running', pid: run.child.pid ?? null, since: run.startedAt, lastError: null };
     const error = this.errors.get(id);
     if (error) return { folder: id, status: 'error', pid: null, since: error.at, lastError: error.message };
-    return { folder: id, status: 'idle', pid: null, since: null, lastError: null };
+    const waitsFor = this.waits.get(id);
+    return { folder: id, status: 'idle', pid: null, since: null, lastError: null, ...(waitsFor ? { waitsFor } : {}) };
   }
 
-  /** Look for folders with work and no session, and start what the cap allows. */
+  /** Look for sessions with cards waiting that do not run, and start what the cap allows. */
   tick(): void {
-    if (this.closed) return;
+    if (this.closed || !this.owner.claim()) return;
+    if (!this.recovered) {
+      this.recovered = true;
+      this.recover();
+    }
+    this.look();
+    this.owner.publish(this.states());
+  }
+
+  private look(): void {
     this.stopPulled();
     let folders: Folder[];
     let tasks: Task[];
     try {
-      folders = this.store.folders();
-      if (!folders.some((f) => f.ownSession)) return;
+      // never before the cards that were here first are on hold
+      this.store.admitMain();
+      folders = this.sessions();
       tasks = this.store.list().filter((t) => t.column === 'plan' || t.column === 'implement');
     } catch {
       return; // a board mid-write or gone: try again next time
     }
     this.forgetOldModels(folders);
     const max = this.options.maxSessions ?? DEFAULT_MAX_SESSIONS;
+    const before = JSON.stringify([...this.waits]);
+    this.waits.clear();
     for (const folder of folders) {
       if (!folder.ownSession || this.runs.has(folder.id)) continue;
-      if (this.runs.size >= max) break;
+      const { mine, terminal } = this.waiting(folder, tasks);
+      if (!mine.length) {
+        if (terminal) this.waits.set(folder.id, 'terminal');
+        continue;
+      }
+      if (this.runs.size >= max) {
+        this.waits.set(folder.id, 'slot');
+        continue;
+      }
       if (this.backingOff(folder.id)) continue;
-      const who = { worker: folderWorkerName(folder), folder: folder.id, match: () => true };
-      if (!tasks.some((t) => mayClaim(t, folders, who))) continue;
       this.launch(folder);
+    }
+    if (JSON.stringify([...this.waits]) !== before) this.changed();
+  }
+
+  /** The cards this session would claim right now, by the rules `next` uses; `terminal`: some are left to a worker there. */
+  private waiting(folder: Folder, queued: Task[]): { mine: Task[]; terminal: boolean } {
+    const folders = this.store.folders();
+    const who = { worker: folderWorkerName(folder), folder: folder.id, match: () => true };
+    const mine = queued.filter((t) => mayClaim(t, folders, who));
+    if (folder.id !== MAIN_SESSION || !mine.length) return { mine, terminal: false };
+    const theirs = terminalClaims(this.store, folders);
+    const left = mine.filter((t) => !theirs(t));
+    return { mine: left, terminal: left.length < mine.length };
+  }
+
+  /** Could this session still have taken a card? A board that cannot be read: no. */
+  private hasWork(folderId: string): boolean {
+    try {
+      const folder = this.store.sessionFolder(folderId);
+      return Boolean(folder?.ownSession && this.waiting(folder, this.store.list().filter((t) => t.column === 'plan' || t.column === 'implement')).mine.length);
+    } catch {
+      return false;
     }
   }
 
@@ -172,7 +229,12 @@ export class FolderRunner {
   /** Stop a folder's session. Its card goes back to the lane it came from. */
   stop(folderId: string): boolean {
     const run = this.runs.get(folderId);
-    if (!run) return false;
+    if (!run) {
+      if (this.owner.elsewhere()?.some((s) => s.folder === folderId && s.status === 'running')) {
+        throw refuse(409, 'Another Ticketrail server on this computer runs this session. Stop it on the board that server shows.');
+      }
+      return false;
+    }
     run.stopped = true;
     run.child.kill('SIGTERM');
     const force = setTimeout(() => run.child.kill('SIGKILL'), STOP_GRACE_MS);
@@ -191,6 +253,7 @@ export class FolderRunner {
       }),
     );
     await Promise.all(exits);
+    this.owner.release();
   }
 
   /** Another model was chosen since a folder failed: that error is settled, and there is nothing to wait for. */
@@ -317,11 +380,12 @@ export class FolderRunner {
     let reason = error?.message ?? (code === 0 ? null : failureOf(run.log, run.model)) ?? lastLine(run.stderr) ?? `Claude Code exited with code ${code}.`;
     for (const task of this.held(folder.id, run)) {
       if (run.stopped || this.closed) {
-        this.requeue(task, run.stopped && !this.closed ? `Folder ${folder.name}'s session was stopped.` : 'The board stopped while this card was being worked.');
+        this.requeue(task, run.stopped && !this.closed ? `${sessionLabel(folder)} was stopped.` : 'The board stopped while this card was being worked.');
+        if (folder.id === MAIN_SESSION && run.stopped && !this.closed) this.hold(task);
       } else {
         // the session ended without finishing the card: hand it to the user, do not loop
         try {
-          this.store.fail(task.id, `Folder ${folder.name}'s session ended before finishing this card. ${reason}`.trim());
+          this.store.fail(task.id, `${sessionLabel(folder)} ended before finishing this card. ${reason}`.trim());
         } catch {
           /* the card is gone */
         }
@@ -329,9 +393,9 @@ export class FolderRunner {
     }
     let ok = run.stopped || this.closed || (code === 0 && !error);
     // a clean exit that claimed nothing while work waited would only be started again and again
-    if (ok && !run.stopped && !this.closed && !this.rightsChanged(folder.id, run) && !this.claimedSince(folder.id, run)) {
+    if (ok && !run.stopped && !this.closed && !this.rightsChanged(folder.id, run) && !this.claimedSince(folder.id, run) && this.hasWork(folder.id)) {
       ok = false;
-      reason = 'The folder session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.';
+      reason = 'The session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.';
     }
     if (ok) this.errors.delete(folder.id);
     else this.fault(folder.id, reason, run.model);
@@ -347,7 +411,7 @@ export class FolderRunner {
         .filter(
           (t) =>
             t.column === 'in-progress' &&
-            t.folder === folderId &&
+            (folderId === MAIN_SESSION || t.folder === folderId) &&
             (t.session ? t.session.id === run.sessionId : t.claimedBy === run.worker),
         );
     } catch {
@@ -358,7 +422,7 @@ export class FolderRunner {
   /** `next` hands a session with outdated rights or another model no card, so that it ends and starts again with the new ones. */
   private rightsChanged(folderId: string, run: Run): boolean {
     try {
-      const folder = this.store.folders().find((f) => f.id === folderId);
+      const folder = this.store.sessionFolder(folderId);
       return Boolean(folder && rightsKey(folder) !== run.rights);
     } catch {
       return false;
@@ -370,9 +434,17 @@ export class FolderRunner {
     try {
       return this.store
         .list()
-        .some((t) => t.folder === folderId && t.claimedBy === run.worker && t.startedAt !== null && t.startedAt >= run.startedAt);
+        .some((t) => (folderId === MAIN_SESSION || t.folder === folderId) && t.claimedBy === run.worker && t.startedAt !== null && t.startedAt >= run.startedAt);
     } catch {
       return true; // cannot tell: do not call it a failure
+    }
+  }
+
+  private hold(task: Task): void {
+    try {
+      this.store.holdStopped(task.id);
+    } catch {
+      /* the card is gone */
     }
   }
 
@@ -389,7 +461,7 @@ export class FolderRunner {
   private recover(): void {
     let folders: Folder[];
     try {
-      folders = this.store.folders();
+      folders = this.sessions();
     } catch {
       return;
     }

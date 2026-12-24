@@ -17,9 +17,11 @@ import {
   isFolderColor,
   isFolderPermissionMode,
   readFolderModel,
+  MAIN_SESSION,
   laneOrder,
   mayClaim,
   normalizeFolders,
+  normalizeMain,
   type FolderPermissionMode,
 } from './folder.ts';
 import { MAX_RULES, RULE_LISTS, defaultRules, isRule, type GrantScope, type RuleList } from './permissions.ts';
@@ -189,6 +191,11 @@ export class Store {
    */
   session: { id: string; transcript: string } | null;
 
+  /** This store writes for another device; see asRemote. */
+  private remote = false;
+  /** The store itself, also when reached through `asRemote`. What outlives a request keeps this one. */
+  readonly base: Store = this;
+
   constructor(
     root: string,
     options: { model?: string | null; session?: { id: string; transcript: string } | null } = {},
@@ -197,6 +204,17 @@ export class Store {
     this.paths = pathsFor(root);
     this.model = options.model ?? null;
     this.session = options.session ?? null;
+  }
+
+  /**
+   * The same board, written to from another device. A card such a write leaves
+   * in Plan or Implement is put on hold in that very write, so the main
+   * session, which starts Claude on this machine, never runs it unasked.
+   */
+  asRemote(): Store {
+    const view = Object.create(this) as Store;
+    view.remote = true;
+    return view;
   }
 
   /**
@@ -412,6 +430,56 @@ export class Store {
     return normalizeFolders(readJson<unknown>(this.paths.folders));
   }
 
+  /** The settings of the board's main session, in the shape of a folder with its own session. */
+  main(): Folder {
+    return normalizeMain(readJson<unknown>(this.paths.folders));
+  }
+
+  /** A session the board runs, by id: the main one or a folder's. */
+  sessionFolder(id: string): Folder | null {
+    return id === MAIN_SESSION ? this.main() : (this.folders().find((f) => f.id === id) ?? null);
+  }
+
+  /**
+   * The first time this machine runs the main session on this board, the cards
+   * already waiting for it are put on hold, so an update or a cloned board
+   * does not set off a pile of old cards. Remembered in .runtime/, which is
+   * not shared. A board made just now has nothing waiting: `init` calls this too.
+   */
+  admitMain(): void {
+    if (fs.existsSync(this.paths.mainAdmitted)) return;
+    withLock(this.paths.boardLock, () => {
+      if (fs.existsSync(this.paths.mainAdmitted)) return;
+      const folders = this.folders();
+      const who = { worker: MAIN_SESSION, folder: MAIN_SESSION, match: () => true };
+      for (const task of this.list()) {
+        if (!QUEUE_COLUMNS.includes(task.column) || !mayClaim(task, folders, who)) continue;
+        task.hold = 'update';
+        // not an edit: the card keeps its date
+        writeJsonAtomic(this.taskFile(task.id), task);
+      }
+      fs.mkdirSync(this.paths.runtime, { recursive: true });
+      fs.writeFileSync(this.paths.mainAdmitted, `${now()}\n`);
+    });
+  }
+
+  /** A queued card the main session was stopped on: it would start it again at once. */
+  holdStopped(id: string): void {
+    this.update(id, (t) => (QUEUE_COLUMNS.includes(t.column) ? void (t.hold = 'stopped') : false));
+  }
+
+  /** Let the main session take cards that are on hold: these, or every one. Returns how many. */
+  release(ids?: string[]): number {
+    return withLock(this.paths.boardLock, () => {
+      const held = this.list().filter((t) => t.hold && (!ids || ids.includes(t.id)));
+      for (const task of held) {
+        task.hold = null;
+        this.save(task);
+      }
+      return held.length;
+    });
+  }
+
   /** A folder by id or by name (case-insensitive). */
   findFolder(ref: string): Folder | null {
     const folders = this.folders();
@@ -446,6 +514,8 @@ export class Store {
 
   private save(task: Task): Task {
     task.updatedAt = now();
+    if (!QUEUE_COLUMNS.includes(task.column)) task.hold = null;
+    else if (this.remote) task.hold = 'remote';
     writeJsonAtomic(this.taskFile(task.id), task);
     return task;
   }
@@ -519,6 +589,7 @@ export class Store {
         finishedAt: null,
         cancelRequested: false,
         archived: false,
+        hold: null,
       };
       return this.save(task);
     });
@@ -606,6 +677,7 @@ export class Store {
     task.order = between ? orderBetween(between.before, between.after) : orderFirst(siblings);
 
     if (leaving === target) return;
+    task.hold = null;
     if (leaving === 'in-progress') task.cancelRequested = true;
     // dragged off the run altogether: whatever the session does next is not this card's
     if (target !== 'in-progress' && target !== 'user-input') this.endSession(task);
@@ -659,8 +731,10 @@ export class Store {
 
   // -------------------------------------------------------------- folders
 
-  private saveFolders(folders: Folder[]): void {
-    writeJsonAtomic(this.paths.folders, { version: 1, folders });
+  /** `main` only when it changed; otherwise what the file says about it stays as it is. */
+  private saveFolders(folders: Folder[], main?: Folder): void {
+    const stored = main ?? readJson<{ main?: unknown }>(this.paths.folders)?.main;
+    writeJsonAtomic(this.paths.folders, { version: 1, ...(stored ? { main: stored } : {}), folders });
   }
 
   createFolder(input: { name: string; color?: FolderColor; ownSession?: boolean }): Folder {
@@ -693,7 +767,7 @@ export class Store {
     });
   }
 
-  /** Rename, recolour, or reorder (between the `before`/`after` keys) a folder. */
+  /** Rename, recolour, or reorder (between the `before`/`after` keys) a folder. Also changes the main session, by its id. */
   updateFolder(
     id: string,
     changes: {
@@ -717,8 +791,12 @@ export class Store {
   ): Folder {
     return withLock(this.paths.boardLock, () => {
       const folders = this.folders();
-      const folder = folders.find((f) => f.id === id);
+      const main = id === MAIN_SESSION ? this.main() : undefined;
+      const folder = main ?? folders.find((f) => f.id === id);
       if (!folder) throw refuse(404, `No folder with id "${id}"`);
+      if (main && [changes.name, changes.color, changes.before, changes.after].some((c) => c !== undefined)) {
+        throw refuse(400, 'The main session is not a folder: it has no name, colour or place to change.');
+      }
       const session = folder.sessionId;
       if (changes.name !== undefined) {
         const name = cleanFolderName(changes.name);
@@ -776,7 +854,7 @@ export class Store {
         folder.sessionRules = [];
         this.forgetMemory(id);
       }
-      this.saveFolders(folders);
+      this.saveFolders(folders, main);
       return folder;
     });
   }
@@ -791,7 +869,8 @@ export class Store {
     if (!rules.every(isRule)) throw refuse(400, 'Not a permission rule.');
     return withLock(this.paths.boardLock, () => {
       const folders = this.folders();
-      const folder = folders.find((f) => (scope === 'folder' ? f.id === where.folder : f.sessionId === where.session));
+      const main = this.main();
+      const folder = [main, ...folders].find((f) => (scope === 'folder' ? f.id === where.folder : f.sessionId === where.session));
       if (!folder) {
         if (scope === 'folder') throw refuse(404, 'The folder is gone.');
         return null;
@@ -800,7 +879,7 @@ export class Store {
       const added = rules.filter((r) => !list.includes(r));
       if (list.length + added.length > MAX_RULES) throw refuse(400, `A list holds at most ${MAX_RULES} rules.`);
       list.push(...added);
-      this.saveFolders(folders);
+      this.saveFolders(folders, folder === main ? main : undefined);
       return folder;
     });
   }

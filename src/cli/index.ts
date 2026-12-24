@@ -45,7 +45,7 @@ Working the board (this is what /ticketrail-work uses):
   wait [--timeout 0]               block until Plan/Implement has a card; never claims (0 = no limit)
     both take --worker <name> and --only <filter> for parallel workers, e.g.
     --worker fe --only label:frontend,type:bug   (label: agent: folder: type:, "none" allowed)
-    --folder <name>: be that folder's own session (the board starts these itself)
+    --folder <name>: be that folder's own session, or main-session (the board starts these itself)
   check <id>                       has the user pulled this card back?          -> JSON
   log <id> "text" [--kind]         append to the card's activity feed
   ask <id> "question" [--wait]     park on User Input, block for the answer     -> JSON

@@ -30,6 +30,8 @@ export interface ProjectView extends ProjectRecord {
   summary: ProjectSummary;
   /** Who is working that board; absent when the board is missing. */
   workers?: WorkerPresence;
+  /** Its main session takes cards by itself; false when switched off. */
+  mainSession?: boolean;
 }
 
 /** Overridable so tests never touch the real home directory. */
@@ -175,6 +177,7 @@ export function describeProject(record: ProjectRecord): ProjectView {
       total: tasks.length,
     },
     workers: workerPresence(store),
+    mainSession: store.main().ownSession,
   };
 }
 
