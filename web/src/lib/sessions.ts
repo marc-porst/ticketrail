@@ -2,7 +2,7 @@ import {
   MAIN_SESSION,
   effectiveFolder,
   folderWorkerName,
-  laneOrder,
+  claimOrder,
   mayClaim,
   modelLabel,
   needsUser,
@@ -61,9 +61,9 @@ const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 const latest = (t: Task) => t.finishedAt && t.startedAt && t.finishedAt > t.startedAt ? t.finishedAt : (t.startedAt ?? t.finishedAt ?? t.updatedAt);
 const ofFolderSession = (worker: string | null | undefined) => Boolean(worker?.startsWith('folder-'));
 
-/** The model that worked the latest card of the folder's present session, as its transcript had it. */
+/** The model that worked the latest card of the folder's present session (of any, if each card gets its own), as its transcript had it. */
 export function lastUsed(folder: Folder, tasks: readonly Task[]): string | null {
-  const mine = tasks.filter((t) => t.model && t.startedAt && folder.sessionId && t.session?.id === folder.sessionId);
+  const mine = tasks.filter((t) => t.model && t.startedAt && (folder.freshSession ? t.claimedBy === folderWorkerName(folder) : folder.sessionId && t.session?.id === folder.sessionId));
   return mine.sort((a, b) => b.startedAt!.localeCompare(a.startedAt!))[0]?.model ?? null;
 }
 
@@ -93,14 +93,14 @@ function rowOf(folder: Folder, inFolder: Task[], next: Task[], visible: Task[], 
     : now || live?.status === 'running' ? 'running'
     : !folder.ownSession ? 'off'
     : live?.status === 'error' ? 'error'
-    : folder.sessionId ? 'idle'
+    : folder.sessionId || folder.freshSession ? 'idle'
     : 'new';
   return {
     folder,
     state,
     now,
     // the order it claims them in: Implement before Plan, each from the top
-    next: (['implement', 'plan'] as const).flatMap((column) => laneOrder(next.filter((t) => t.column === column), folders)),
+    next: claimOrder(next, folders),
     cards,
     model: folderModel(folder, visible),
     isDefault: !folder.model,

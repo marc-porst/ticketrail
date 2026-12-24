@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FOLDER_TONE, cx } from '../lib/ui.ts';
 import { FolderIcon } from './FolderGroup.tsx';
+import { FreshSession } from './FreshSession.tsx';
 import { FolderModel } from './FolderModel.tsx';
 import { FolderRights } from './FolderRights.tsx';
 import {
@@ -20,6 +21,7 @@ export type FolderChanges = Partial<{
   before: string | null;
   after: string | null;
   ownSession: boolean;
+  freshSession: boolean;
   permissionMode: FolderPermissionMode;
   model: string | null;
   resetSession: boolean;
@@ -169,7 +171,7 @@ export function FoldersModal({
                     <button
                       onClick={() => onOpenMemory(folder.id)}
                       aria-label={`Memory of ${folder.name}`}
-                      title="What Claude remembers from this folder's earlier cards"
+                      title={folder.ownSession && folder.freshSession ? 'What Claude knows while it works a card' : "What Claude remembers from this folder's earlier cards"}
                       className="rounded px-1.5 py-0.5 text-[11.5px] text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
                     >
                       Memory
@@ -325,6 +327,7 @@ function FolderSession({
 
       {folder.ownSession && (
         <div className="flex flex-wrap items-center gap-2 pl-5 text-zinc-500">
+          <FreshSession folder={folder} running={status === 'running'} onUpdate={onUpdate} />
           <FolderModel folder={folder} tasks={tasks} running={status === 'running'} onUpdate={onUpdate} />
           <FolderRights folder={folder} running={status === 'running'} onUpdate={onUpdate} />
           {status === 'running' && onStop && (

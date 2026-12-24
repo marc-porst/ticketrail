@@ -34,6 +34,7 @@ export function forWorker(store: Store, task: Task) {
     cancelRequested: _cancelRequested,
     archived: _archived,
     hold: _hold,
+    continues: _continues,
     model: _model,
     createdAt: _createdAt,
     updatedAt: _updatedAt,

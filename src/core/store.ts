@@ -468,6 +468,11 @@ export class Store {
     this.update(id, (t) => (QUEUE_COLUMNS.includes(t.column) ? void (t.hold = 'stopped') : false));
   }
 
+  /** The run on this card ended before the card did: note the session, so the work can go on in it. */
+  noteContinues(id: string, session: string): void {
+    this.update(id, (t) => (QUEUE_COLUMNS.includes(t.column) || isHeld(t) ? void (t.continues = session) : false));
+  }
+
   /** Let the main session take cards that are on hold: these, or every one. Returns how many. */
   release(ids?: string[]): number {
     return withLock(this.paths.boardLock, () => {
@@ -590,6 +595,7 @@ export class Store {
         cancelRequested: false,
         archived: false,
         hold: null,
+        continues: null,
       };
       return this.save(task);
     });
@@ -678,6 +684,7 @@ export class Store {
 
     if (leaving === target) return;
     task.hold = null;
+    task.continues = null;
     if (leaving === 'in-progress') task.cancelRequested = true;
     // dragged off the run altogether: whatever the session does next is not this card's
     if (target !== 'in-progress' && target !== 'user-input') this.endSession(task);
@@ -757,6 +764,7 @@ export class Store {
         createdAt: now(),
         ownSession: readOwnSession(input.ownSession) ?? false,
         sessionId: null,
+        freshSession: false,
         model: null,
         permissionMode: 'default',
         rules: defaultRules(),
@@ -779,6 +787,8 @@ export class Store {
       permissionMode?: FolderPermissionMode;
       /** The model its session runs on; null for the one set in Claude Code. */
       model?: string | null;
+      /** Reset the session after each card. */
+      freshSession?: boolean;
       /** Forget the folder session's conversation: its next run starts a fresh one. */
       resetSession?: boolean;
       /** Set by the folder runner when it starts the folder's first session. */
@@ -817,6 +827,10 @@ export class Store {
         const own = readOwnSession(changes.ownSession);
         if (own === undefined) throw refuse(400, '"ownSession" must be true or false.');
         folder.ownSession = own;
+      }
+      if (changes.freshSession !== undefined) {
+        if (typeof changes.freshSession !== 'boolean') throw refuse(400, '"freshSession" must be true or false.');
+        folder.freshSession = changes.freshSession;
       }
       if (changes.permissionMode !== undefined) {
         if (!isFolderPermissionMode(changes.permissionMode)) {
@@ -1303,6 +1317,7 @@ export class Store {
         task.finishedAt = null;
         task.cancelRequested = false;
         task.claimedBy = worker;
+        task.continues = null;
         // Only this run's part of the transcript: one session works many cards.
         const from = this.session ? sizeOf(this.session.transcript) : null;
         if (this.session && from !== null) {
@@ -1338,6 +1353,7 @@ export class Store {
       task.order = orderFirst(this.column('planned').filter((t) => t.id !== id).map((t) => t.order));
       task.finishedAt = now();
       this.endSession(task);
+      task.continues = null;
       task.activity.push(this.status('Plan ready for review.'));
     });
   }
@@ -1357,6 +1373,7 @@ export class Store {
       task.order = orderFirst(this.column('done').filter((t) => t.id !== id).map((t) => t.order));
       task.finishedAt = now();
       this.endSession(task);
+      task.continues = null;
       task.activity.push(this.status('Done.'));
     });
   }
@@ -1402,6 +1419,7 @@ export class Store {
       t.returnColumn = t.mode === 'plan' ? 'plan' : 'implement';
       t.column = 'user-input';
       this.endSession(t);
+      t.continues = null;
       t.activity.push(this.status(reason, 'error'));
     });
   }

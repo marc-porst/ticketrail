@@ -302,6 +302,12 @@ export interface Task {
   archived: boolean;
   /** Queued, but the main session does not start it by itself. Any other worker may take it. */
   hold: Hold | null;
+  /**
+   * The Claude session this card was cut off in, or left waiting for an answer
+   * when that session's run ended. A session that is reset after each card goes on
+   * in it with this card; any other keeps its own. Gone once the card is claimed.
+   */
+  continues: string | null;
 }
 
 /**
@@ -437,6 +443,7 @@ export function normalizeTask(raw: any, fallbackId: string): Task {
     archived: raw?.archived === true,
     // only means something while the card waits in a queue
     hold: (raw?.column === 'plan' || raw?.column === 'implement') && HOLDS.includes(raw?.hold) ? raw.hold : null,
+    continues: typeof raw?.continues === 'string' ? raw.continues : null,
   };
 }
 
@@ -573,6 +580,15 @@ export function stopMessage(task: Task, after?: string | null, upTo?: string | n
   if (!last || last.choices?.length || !STOP_WORDS.test(last.text)) return null;
   const answer = task.messages.some((m) => m.answeredBy === last.id);
   return isHeld(task) || answer ? last : null;
+}
+
+/**
+ * Did this run have the card: claim it, or end it? A session that goes on after
+ * it was cut off sometimes finishes its card without claiming it again.
+ */
+export function workedSince(task: Task, by: { worker: string | null; session: string | null }, since: string): boolean {
+  if (task.claimedBy !== by.worker && !(by.session && task.session?.id === by.session)) return false;
+  return (task.startedAt ?? '') >= since || (task.finishedAt ?? '') >= since || task.activity.some((a) => a.kind === 'error' && a.at >= since);
 }
 
 /** The card needs the user: an open question, or Claude waiting in its terminal. */

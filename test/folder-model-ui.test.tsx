@@ -6,7 +6,7 @@ import type { Folder } from '../src/core/folder.ts';
 afterEach(cleanup);
 
 const folder: Folder = {
-  id: 'd_a', name: 'A', color: 'sky', order: 'n', createdAt: '', ownSession: true, sessionId: 's1', model: null, permissionMode: 'default',
+  id: 'd_a', name: 'A', color: 'sky', order: 'n', createdAt: '', ownSession: true, sessionId: 's1', freshSession: false, model: null, permissionMode: 'default',
   rules: { allow: [], ask: [], deny: [] },
   sessionRules: [],
 };

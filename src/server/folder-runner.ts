@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { refuse, type Store } from '../core/store.ts';
-import { isHeld, type Task } from '../core/task.ts';
-import { folderWorkerName, MAIN_SESSION, mayClaim, sessionLabel, type Folder } from '../core/folder.ts';
+import { isHeld, workedSince, type Task } from '../core/task.ts';
+import { claimOrder, folderWorkerName, MAIN_SESSION, mayClaim, sessionLabel, type Folder } from '../core/folder.ts';
 import { configuredModel, findTranscript } from '../core/model.ts';
 import { cliCommand } from '../core/board-init.ts';
 import { failureOf, findClaude, lastLine, NO_CLAUDE } from './claude.ts';
@@ -27,6 +27,8 @@ export type { FolderSessionState };
  * ever hands it this folder's cards), works them like any worker, and exits
  * once the folder has nothing left. The next card resumes the same session,
  * so a folder remembers its own earlier cards and never sees another's.
+ * With `freshSession` a run ends after one card, and the next card gets a new
+ * session. Only a card that was cut off goes on in the one it had.
  * Between cards nothing runs: an idle folder costs nothing.
  */
 
@@ -73,6 +75,11 @@ interface Run {
   stopped: boolean;
 }
 
+/** Added when the card to be claimed is one this very session was on already. */
+const CUT_OFF =
+  'You were cut off in the middle of a card, or its answer came after you had stopped. The card is queued again: claim it with the ' +
+  'command above before you go on with it, then carry on from where you were.';
+
 /** The instructions a folder session starts with on every run. */
 export function folderPrompt(folder: Folder, cli: string): string {
   const next = `${cli} next --folder ${folder.id}`;
@@ -82,9 +89,17 @@ export function folderPrompt(folder: Folder, cli: string): string {
       ? "You are the main Claude session of this project's Ticketrail board. You work the cards without a folder and those in folders without their own session. The board started you; nobody is watching a terminal."
       : `You are the dedicated Claude session for the Ticketrail folder "${folder.name}". The board started you; nobody is watching a terminal.`,
     'Follow the `ticketrail` skill for how to work a card (plan vs implement, Investigation and Question types, attachments, related cards, agents, log, ask, done, fail).',
-    `Loop: run \`${next}\`. If it says "claimed", work that card to the end (finish with plan, done or fail), then run it again.`,
-    'When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start `wait`, do not poll: ' +
-      `the board starts you again when ${main ? 'the next card is waiting' : 'this folder gets its next card'}.`,
+    ...(folder.freshSession
+      ? [
+          `Run \`${next}\` once. If it says "claimed", work that card to the end (finish with plan, done or fail), then end your turn with one line ` +
+            'saying what you finished. Do not run it again, do not wait, do not poll: every card gets a new session, and the board starts it.',
+          'If it says "none", end your turn at once.',
+        ]
+      : [
+          `Loop: run \`${next}\`. If it says "claimed", work that card to the end (finish with plan, done or fail), then run it again.`,
+          'When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start `wait`, do not poll: ' +
+            `the board starts you again when ${main ? 'the next card is waiting' : 'this folder gets its next card'}.`,
+        ]),
     `Only ever claim with exactly \`--folder ${folder.id}\`. Never run next or wait without it.`,
     `Run every ticketrail command as a Bash call of its own, starting with \`${cli}\` and never chained with && or pipes: ` +
       'those run without asking, while anything else waits for the user to approve it on the card. ' +
@@ -154,6 +169,7 @@ export class FolderRunner {
 
   private look(): void {
     this.stopPulled();
+    this.takeUpAnswered();
     let folders: Folder[];
     let tasks: Task[];
     try {
@@ -180,7 +196,7 @@ export class FolderRunner {
         continue;
       }
       if (this.backingOff(folder.id)) continue;
-      this.launch(folder);
+      this.launch(folder, claimOrder(mine, folders)[0]);
     }
     if (JSON.stringify([...this.waits]) !== before) this.changed();
   }
@@ -223,6 +239,18 @@ export class FolderRunner {
       } catch {
         /* a board mid-write: the next look finds it */
       }
+    }
+  }
+
+  /** An answer that came after the run that asked had ended: nobody is on that card, so it is queued again. */
+  private takeUpAnswered(): void {
+    try {
+      for (const task of this.store.list()) {
+        // a claim clears `continues`, so nobody has taken this card since
+        if (task.column === 'in-progress' && task.continues) this.requeue(task, 'Claude had stopped waiting for the answer.', task.continues);
+      }
+    } catch {
+      /* a board mid-write: the next look finds it */
     }
   }
 
@@ -273,18 +301,19 @@ export class FolderRunner {
     return Date.now() - Date.parse(error.at) < wait;
   }
 
-  private launch(folder: Folder): void {
+  /** `first`: the card it will claim. */
+  private launch(folder: Folder, first: Task): void {
     const claude = findClaude(this.options.claudeBin);
     if (!claude) {
       this.fault(folder.id, NO_CLAUDE, folder.model);
       return;
     }
     // resume the folder's conversation while Claude Code still has it; otherwise start a new one
-    let sessionId = folder.sessionId;
+    let sessionId = folder.freshSession ? first.continues : folder.sessionId;
     const resume = Boolean(sessionId && findTranscript(sessionId));
     let rights = folder;
-    if (!resume) {
-      sessionId = randomUUID();
+    if (!resume) sessionId = randomUUID();
+    if (sessionId !== folder.sessionId) {
       // a new session also starts without what was allowed for the old one
       rights = this.store.updateFolder(folder.id, { sessionId });
     }
@@ -293,7 +322,7 @@ export class FolderRunner {
     const model = folder.model ?? (resume ? configuredModel(this.store.root) : null);
     const args = [
       '-p',
-      folderPrompt(folder, cli),
+      folderPrompt(folder, cli) + (resume && first.continues === sessionId ? `\n${CUT_OFF}` : ''),
       resume ? '--resume' : '--session-id',
       sessionId!,
       ...(model ? ['--model', model] : []),
@@ -324,6 +353,7 @@ export class FolderRunner {
       log = null; // logging is a convenience; the run goes ahead without it
     }
 
+    const startedAt = new Date().toISOString();
     const spawn = this.options.spawn ?? nodeSpawn;
     let child: ChildProcess;
     try {
@@ -331,7 +361,7 @@ export class FolderRunner {
         cwd: this.store.root,
         // no stdin: `claude -p` otherwise waits for piped input
         stdio: ['ignore', log ?? 'ignore', 'pipe'],
-        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights) },
+        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights), TICKETRAIL_FOLDER_RUN: startedAt },
       });
     } catch (err) {
       if (log !== null) fs.closeSync(log);
@@ -343,7 +373,7 @@ export class FolderRunner {
       child,
       sessionId: sessionId!,
       worker: folderWorkerName(folder),
-      startedAt: new Date().toISOString(),
+      startedAt,
       rights: rightsKey(rights),
       model: folder.model,
       log: log === null ? null : { file: logFile, from },
@@ -378,9 +408,15 @@ export class FolderRunner {
   /** Tidy up after a run: cards it left In Progress, and the folder's error state. */
   private finished(folder: Folder, run: Run, code: number | null, error?: Error): void {
     let reason = error?.message ?? (code === 0 ? null : failureOf(run.log, run.model)) ?? lastLine(run.stderr) ?? `Claude Code exited with code ${code}.`;
+    let cutOff = false;
     for (const task of this.held(folder.id, run)) {
-      if (run.stopped || this.closed) {
-        this.requeue(task, run.stopped && !this.closed ? `${sessionLabel(folder)} was stopped.` : 'The board stopped while this card was being worked.');
+      if (task.column === 'user-input') {
+        // still waiting for the user's answer: the work goes on in this session once it is there
+        cutOff = true;
+        this.noteContinues(task, run.sessionId);
+      } else if (run.stopped || this.closed) {
+        cutOff = true;
+        this.requeue(task, run.stopped && !this.closed ? `${sessionLabel(folder)} was stopped.` : 'The board stopped while this card was being worked.', run.sessionId);
         if (folder.id === MAIN_SESSION && run.stopped && !this.closed) this.hold(task);
       } else {
         // the session ended without finishing the card: hand it to the user, do not loop
@@ -391,6 +427,7 @@ export class FolderRunner {
         }
       }
     }
+    if (!cutOff) this.resetAfterCard(folder.id, run);
     let ok = run.stopped || this.closed || (code === 0 && !error);
     // a clean exit that claimed nothing while work waited would only be started again and again
     if (ok && !run.stopped && !this.closed && !this.rightsChanged(folder.id, run) && !this.claimedSince(folder.id, run) && this.hasWork(folder.id)) {
@@ -403,14 +440,26 @@ export class FolderRunner {
     if (!this.closed) this.tick();
   }
 
-  /** Cards of this folder still In Progress in this run's session. */
+  /** The card's run is over: with `freshSession` its session goes with it, unless another one took its place. */
+  private resetAfterCard(folderId: string, run: Run): void {
+    try {
+      const folder = this.store.sessionFolder(folderId);
+      if (folder?.freshSession && folder.sessionId === run.sessionId && this.claimedSince(folderId, run)) {
+        this.store.updateFolder(folderId, { resetSession: true });
+      }
+    } catch {
+      /* the next start takes a new session anyway */
+    }
+  }
+
+  /** Cards of this folder still In Progress in this run's session, or waiting there for an answer. */
   private held(folderId: string, run: Pick<Run, 'sessionId' | 'worker'>): Task[] {
     try {
       return this.store
         .list()
         .filter(
           (t) =>
-            t.column === 'in-progress' &&
+            isHeld(t) &&
             (folderId === MAIN_SESSION || t.folder === folderId) &&
             (t.session ? t.session.id === run.sessionId : t.claimedBy === run.worker),
         );
@@ -429,12 +478,12 @@ export class FolderRunner {
     }
   }
 
-  /** Did this run claim any card? A claim stamps startedAt and the worker name on it. */
+  /** Did this run claim or finish any card? */
   private claimedSince(folderId: string, run: Run): boolean {
     try {
       return this.store
         .list()
-        .some((t) => (folderId === MAIN_SESSION || t.folder === folderId) && t.claimedBy === run.worker && t.startedAt !== null && t.startedAt >= run.startedAt);
+        .some((t) => (folderId === MAIN_SESSION || t.folder === folderId) && workedSince(t, { worker: run.worker, session: run.sessionId }, run.startedAt));
     } catch {
       return true; // cannot tell: do not call it a failure
     }
@@ -448,13 +497,23 @@ export class FolderRunner {
     }
   }
 
-  private requeue(task: Task, why: string): void {
+  private noteContinues(task: Task, session: string): void {
+    try {
+      this.store.noteContinues(task.id, session);
+    } catch {
+      /* the card is gone */
+    }
+  }
+
+  /** Back to its lane. `session`: the one that was on it, for going on where it stopped. */
+  private requeue(task: Task, why: string, session: string): void {
     try {
       this.store.move(task.id, task.mode === 'plan' ? 'plan' : 'implement');
       this.store.activity(task.id, `${why} The card went back to ${task.mode === 'plan' ? 'Plan' : 'Implement'}.`);
     } catch {
-      /* the card is gone or was moved meanwhile */
+      return; // the card is gone or was moved meanwhile
     }
+    this.noteContinues(task, session);
   }
 
   /** On start: a card a folder session held when the last server stopped has nobody working it now. */
@@ -468,7 +527,10 @@ export class FolderRunner {
     for (const folder of folders) {
       if (!folder.sessionId || this.runs.has(folder.id)) continue;
       const held = this.held(folder.id, { sessionId: folder.sessionId, worker: folderWorkerName(folder) });
-      for (const task of held) this.requeue(task, 'The board restarted while this card was being worked.');
+      for (const task of held) {
+        if (task.column === 'user-input') this.noteContinues(task, folder.sessionId);
+        else this.requeue(task, 'The board restarted while this card was being worked.', folder.sessionId);
+      }
     }
   }
 

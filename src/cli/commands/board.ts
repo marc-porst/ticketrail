@@ -242,7 +242,7 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
   const [action, ref, ...rest] = positional;
   const usage =
     'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | ' +
-    'session <folder> on|off|reset | model <folder> <name>|default | remove <folder>';
+    'session <folder> on|off|reset | fresh <folder> on|off | model <folder> <name>|default | remove <folder>';
   const resolve = () => {
     const found = ref === MAIN_SESSION ? store.main() : ref ? store.findFolder(ref) : null;
     if (!found) throw new Error(ref ? `No folder "${ref}"` : usage);
@@ -275,6 +275,14 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
       if (state === 'reset') return console.log(`folder "${folder.name}": its next session starts fresh`);
       if (folder.id === MAIN_SESSION) return console.log(folder.ownSession ? 'the main session is on: queued cards start by themselves' : 'the main session is off: cards wait for /ticketrail-work');
       return console.log(`folder "${folder.name}" ${folder.ownSession ? 'now runs in its own session' : 'is worked by any worker again'}`);
+    }
+    case 'fresh': {
+      const [state] = rest;
+      if (state !== 'on' && state !== 'off') throw new Error(usage);
+      const folder = store.updateFolder(resolve().id, { freshSession: state === 'on' });
+      const who = folder.id === MAIN_SESSION ? 'the main session' : `folder "${folder.name}": its own session`;
+      const later = folder.ownSession ? '' : folder.id === MAIN_SESSION ? ' (it is switched off now)' : ' (once it has one: ticketrail folder session)';
+      return console.log(`${who} ${folder.freshSession ? 'is reset after each card' : 'remembers its cards'}${later}`);
     }
     case 'model': {
       const [model] = rest;

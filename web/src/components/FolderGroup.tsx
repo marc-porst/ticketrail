@@ -122,7 +122,7 @@ function SessionMark({ folder, session, onOpen }: { folder: Folder; session?: Fo
       ? `${folder.name} runs in its own session (${folderWorkerName(folder)}), working now`
       : status === 'error'
         ? `${folder.name}'s own session stopped: ${session?.lastError ?? 'unknown error'}`
-        : `${folder.name} runs in its own session; the board starts it when a card arrives`;
+        : `${folder.name} runs in its own session${folder.freshSession ? ', a fresh one for each card' : ''}; the board starts it when a card arrives`;
   const glyph = (
     <>
       <svg viewBox="0 0 16 16" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.5">

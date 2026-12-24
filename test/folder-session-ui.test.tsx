@@ -16,6 +16,7 @@ const folder = (over: Partial<Folder> = {}): Folder => ({
   createdAt: '',
   ownSession: false,
   sessionId: null,
+  freshSession: false,
   model: null,
   permissionMode: 'default',
   rules: { allow: [], ask: [], deny: [] },

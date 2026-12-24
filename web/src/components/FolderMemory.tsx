@@ -10,7 +10,7 @@ import {
   type MemoryRun,
   type SessionEntry,
 } from '../lib/types.ts';
-import { MAIN_MEMORY_NOTICE, MEMORY_NOTICE, allEntries, cardName, cardsMarkdown, remembered, runMarkdown } from '../lib/memoryText.ts';
+import { allEntries, cardName, cardsMarkdown, memoryNotice, remembered, runMarkdown } from '../lib/memoryText.ts';
 import { useFolderMemory } from '../lib/useFolderMemory.ts';
 import { DocMarkdown } from './DocMarkdown.tsx';
 import { FolderIcon } from './FolderGroup.tsx';
@@ -144,7 +144,12 @@ export function FolderMemory({
           ) : (
             <>
               {memory.status !== 'ready' && (
-                <p className="mb-4 rounded-lg border border-[var(--color-line)] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-400">{(folder.id === MAIN_SESSION ? MAIN_MEMORY_NOTICE : MEMORY_NOTICE)[memory.status]}</p>
+                <p className="mb-4 rounded-lg border border-[var(--color-line)] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-400">{memoryNotice(folder, memory.status)}</p>
+              )}
+              {memory.status === 'ready' && folder.freshSession && (
+                <p className="mb-4 rounded-lg border border-[var(--color-line)] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-400">
+                  This session is reset after each card. Save what you want to keep as a context file{working ? ' before the card is finished' : ''}.
+                </p>
               )}
               {tab === 'knows' && (
                 <Knows

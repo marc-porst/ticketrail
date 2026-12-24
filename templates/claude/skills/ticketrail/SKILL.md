@@ -193,6 +193,10 @@ Bash call (those run without a prompt). When `next` says `none`, end your turn: 
 you again when the folder gets its next card. The user turns this on with the checkbox when creating
 a folder, or `{{pk}} folder session <folder> on|off|reset`.
 
+With `freshSession` (`{{pk}} folder fresh <folder> on|off`, also for `main-session`) a session is reset
+after each card. `next` says so in `folderSessionNote`: work that one card, end your turn, and do not
+run `next` again. Nothing you learned is kept, so put what the next round needs into the plan or result.
+
 
 ## Hooks
 

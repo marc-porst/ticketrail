@@ -7,7 +7,7 @@ import type { Folder } from '../src/core/folder.ts';
 afterEach(cleanup);
 
 const folder: Folder = {
-  id: 'd_a', name: 'A', color: 'sky', order: 'n', createdAt: '', ownSession: true, sessionId: null, model: null, permissionMode: 'default',
+  id: 'd_a', name: 'A', color: 'sky', order: 'n', createdAt: '', ownSession: true, sessionId: null, freshSession: false, model: null, permissionMode: 'default',
   rules: { allow: ['Bash(npm test *)'], ask: ['Bash(git push *)'], deny: [] },
   sessionRules: ['Bash(ls *)'],
 };

@@ -35,6 +35,8 @@ export interface Folder {
   ownSession: boolean;
   /** The folder session's Claude Code session id, set on its first run; null starts a fresh one. */
   sessionId: string | null;
+  /** Reset the session after each card: every card runs in a new one and nothing is remembered. */
+  freshSession: boolean;
   /** What its session runs on: an alias such as `sonnet` or a full model name. null: the model set in Claude Code. */
   model: string | null;
   /** How the folder session handles permission prompts: every one on the card, or file edits allowed. */
@@ -92,6 +94,7 @@ export function normalizeFolders(raw: any): Folder[] {
       createdAt: typeof f?.createdAt === 'string' ? f.createdAt : new Date(0).toISOString(),
       ownSession: f?.ownSession === true,
       sessionId: typeof f?.sessionId === 'string' && UUID.test(f.sessionId) ? f.sessionId : null,
+      freshSession: f?.freshSession === true,
       model: readFolderModel(f?.model) ?? null,
       permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : 'default',
       rules: normalizeRules(f?.rules),
@@ -137,6 +140,11 @@ export function laneOrder<T extends Pick<Task, 'folder' | 'order' | 'number'>>(t
     if (a.order !== b.order) return a.order < b.order ? -1 : 1;
     return a.number - b.number;
   });
+}
+
+/** Queued cards in the order they are claimed: Implement before Plan, each from the top. */
+export function claimOrder<T extends Pick<Task, 'folder' | 'order' | 'number' | 'column'>>(tasks: readonly T[], folders: readonly Folder[]): T[] {
+  return (['implement', 'plan'] as const).flatMap((column) => laneOrder(tasks.filter((t) => t.column === column), folders));
 }
 
 /** Who is asking to claim: a named worker, a folder's session, and the worker's own filter. */
