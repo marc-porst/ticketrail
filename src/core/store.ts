@@ -16,6 +16,7 @@ import {
   cleanFolderName,
   isFolderColor,
   isFolderPermissionMode,
+  readFolderModel,
   laneOrder,
   mayClaim,
   normalizeFolders,
@@ -682,6 +683,7 @@ export class Store {
         createdAt: now(),
         ownSession: readOwnSession(input.ownSession) ?? false,
         sessionId: null,
+        model: null,
         permissionMode: 'default',
         rules: defaultRules(),
         sessionRules: [],
@@ -701,6 +703,8 @@ export class Store {
       after?: string | null;
       ownSession?: boolean;
       permissionMode?: FolderPermissionMode;
+      /** The model its session runs on; null for the one set in Claude Code. */
+      model?: string | null;
       /** Forget the folder session's conversation: its next run starts a fresh one. */
       resetSession?: boolean;
       /** Set by the folder runner when it starts the folder's first session. */
@@ -741,6 +745,13 @@ export class Store {
           throw refuse(400, `Unknown permission mode "${changes.permissionMode}".`);
         }
         folder.permissionMode = changes.permissionMode;
+      }
+      if (changes.model !== undefined) {
+        const model = readFolderModel(changes.model);
+        if (model === undefined) {
+          throw refuse(400, `"${changes.model}" is not a model name. Use one such as sonnet or claude-sonnet-5-6.`);
+        }
+        folder.model = model;
       }
       if (changes.addRule !== undefined) {
         const { list, rule } = changes.addRule ?? {};

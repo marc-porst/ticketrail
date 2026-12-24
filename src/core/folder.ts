@@ -27,6 +27,8 @@ export interface Folder {
   ownSession: boolean;
   /** The folder session's Claude Code session id, set on its first run; null starts a fresh one. */
   sessionId: string | null;
+  /** What its session runs on: an alias such as `sonnet` or a full model name. null: the model set in Claude Code. */
+  model: string | null;
   /** How the folder session handles permission prompts: every one on the card, or file edits allowed. */
   permissionMode: FolderPermissionMode;
   /** What its session may do without asking, must ask for, and may never do. Claude Code's own rule syntax. */
@@ -40,6 +42,21 @@ export type FolderPermissionMode = (typeof FOLDER_PERMISSION_MODES)[number];
 
 export function isFolderPermissionMode(value: unknown): value is FolderPermissionMode {
   return typeof value === 'string' && (FOLDER_PERMISSION_MODES as readonly string[]).includes(value);
+}
+
+/** Offered in the folder menu. Claude Code itself resolves an alias to the current version. */
+export const MODEL_ALIASES = ['opus', 'sonnet', 'haiku', 'fable'] as const;
+
+/** An alias or a full name, also as Bedrock and Vertex write them. Never something that reads as a flag. */
+const MODEL_NAME = /^[a-z0-9][a-z0-9._:/@[\]-]{0,199}$/i;
+
+/** A model choice as stored: null for Claude Code's own setting, undefined for anything that is no model name. */
+export function readFolderModel(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== 'string') return undefined;
+  const name = value.trim();
+  if (name === '' || name.toLowerCase() === 'default') return null;
+  return MODEL_NAME.test(name) ? name : undefined;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,6 +84,7 @@ export function normalizeFolders(raw: any): Folder[] {
       createdAt: typeof f?.createdAt === 'string' ? f.createdAt : new Date(0).toISOString(),
       ownSession: f?.ownSession === true,
       sessionId: typeof f?.sessionId === 'string' && UUID.test(f.sessionId) ? f.sessionId : null,
+      model: readFolderModel(f?.model) ?? null,
       permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : 'default',
       rules: normalizeRules(f?.rules),
       sessionRules: cleanRules(f?.sessionRules),

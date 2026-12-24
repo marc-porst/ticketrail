@@ -156,6 +156,7 @@ export function apiFor(projectId: string) {
       after: string | null;
       ownSession: boolean;
       permissionMode: FolderPermissionMode;
+      model: string | null;
       resetSession: boolean;
       addRule: { list: RuleList; rule: string };
       removeRule: { list: RuleList | 'session'; rule: string };

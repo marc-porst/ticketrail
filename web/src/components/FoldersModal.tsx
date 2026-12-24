@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FOLDER_TONE, cx } from '../lib/ui.ts';
 import { FolderIcon } from './FolderGroup.tsx';
+import { FolderModel } from './FolderModel.tsx';
 import { FolderRights } from './FolderRights.tsx';
 import {
   FOLDER_COLORS,
@@ -20,6 +21,7 @@ export type FolderChanges = Partial<{
   after: string | null;
   ownSession: boolean;
   permissionMode: FolderPermissionMode;
+  model: string | null;
   resetSession: boolean;
   addRule: { list: RuleList; rule: string };
   removeRule: { list: RuleList | 'session'; rule: string };
@@ -189,6 +191,7 @@ export function FoldersModal({
                 <FolderSession
                   folder={folder}
                   session={sessions.find((x) => x.folder === folder.id)}
+                  tasks={tasks}
                   running={tasks.find((t) => t.folder === folder.id && t.column === 'in-progress') ?? null}
                   onUpdate={(changes) => onUpdate(folder.id, changes)}
                   onStop={onStopSession ? () => onStopSession(folder.id) : undefined}
@@ -270,12 +273,14 @@ export const OWN_SESSION_HINT =
 function FolderSession({
   folder,
   session,
+  tasks,
   running,
   onUpdate,
   onStop,
 }: {
   folder: Folder;
   session: FolderSessionState | undefined;
+  tasks: Task[];
   running: Task | null;
   onUpdate: (changes: FolderChanges) => Promise<unknown>;
   onStop?: () => Promise<unknown>;
@@ -320,6 +325,7 @@ function FolderSession({
 
       {folder.ownSession && (
         <div className="flex flex-wrap items-center gap-2 pl-5 text-zinc-500">
+          <FolderModel folder={folder} tasks={tasks} running={status === 'running'} onUpdate={onUpdate} />
           <FolderRights folder={folder} running={status === 'running'} onUpdate={onUpdate} />
           {status === 'running' && onStop && (
             <button onClick={() => void onStop()} className="rounded px-1.5 py-0.5 hover:bg-white/5 hover:text-zinc-200">

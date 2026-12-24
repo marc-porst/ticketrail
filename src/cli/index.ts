@@ -69,7 +69,7 @@ Everyday:
   relate <id> <other>...                   link cards whose context Claude reads with this one
   unrelate <id> <other>...                 remove those links
   folders                                  the board's folders as JSON (optional grouping)
-  folder add "name" [--color] [--own-session]   create a folder  (also: rename, color, session, remove)
+  folder add "name" [--color] [--own-session]   create a folder  (also: rename, color, session, model, remove)
   file <id> <folder|none>                  put a card in a folder, or take it out
   agents                                   the project's agents (.claude/agents) as JSON
   assign <id> <agent|none>                 hand a card to an agent; the worker delegates it

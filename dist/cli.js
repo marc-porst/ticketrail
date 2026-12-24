@@ -684,6 +684,23 @@ function resolveModel(explicit) {
   }
   return process.env.ANTHROPIC_MODEL || null;
 }
+var MANAGED = ["/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"];
+function configuredModel(root, home = claudeHome(), managed = MANAGED) {
+  const settings = [
+    ...managed,
+    path4.join(root, ".claude", "settings.local.json"),
+    path4.join(root, ".claude", "settings.json"),
+    path4.join(home, "settings.json")
+  ].map((file) => {
+    try {
+      return JSON.parse(fs3.readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
+  });
+  const set = [...settings.map((s) => s?.env?.ANTHROPIC_MODEL), process.env.ANTHROPIC_MODEL, ...settings.map((s) => s?.model)];
+  return set.find((model) => typeof model === "string" && model.trim())?.trim() ?? "default";
+}
 function modelLabel(model) {
   const bare2 = model.replace(/\[[^\]]*\]$/, "");
   if (!bare2.startsWith("claude-")) return model;
@@ -1033,7 +1050,9 @@ function filesUnder(root, rest) {
   return `/${root.replace(/[[\]*?!\\]/g, "\\$&")}/${rest}`;
 }
 function rightsKey(folder) {
-  return JSON.stringify([folder.permissionMode, folder.rules.allow, folder.rules.ask, folder.rules.deny, folder.sessionRules]);
+  const key = [folder.permissionMode, folder.rules.allow, folder.rules.ask, folder.rules.deny, folder.sessionRules];
+  if (folder.model) key.push(folder.model);
+  return JSON.stringify(key);
 }
 function sessionPermissions(folder, root, foldersFile) {
   return {
@@ -1121,6 +1140,14 @@ var FOLDER_PERMISSION_MODES = ["default", "acceptEdits"];
 function isFolderPermissionMode(value) {
   return typeof value === "string" && FOLDER_PERMISSION_MODES.includes(value);
 }
+var MODEL_NAME = /^[a-z0-9][a-z0-9._:/@[\]-]{0,199}$/i;
+function readFolderModel(value) {
+  if (value === null) return null;
+  if (typeof value !== "string") return void 0;
+  const name2 = value.trim();
+  if (name2 === "" || name2.toLowerCase() === "default") return null;
+  return MODEL_NAME.test(name2) ? name2 : void 0;
+}
 var UUID2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isFolderColor(value) {
   return typeof value === "string" && FOLDER_COLORS.includes(value);
@@ -1142,6 +1169,7 @@ function normalizeFolders(raw) {
       createdAt: typeof f?.createdAt === "string" ? f.createdAt : (/* @__PURE__ */ new Date(0)).toISOString(),
       ownSession: f?.ownSession === true,
       sessionId: typeof f?.sessionId === "string" && UUID2.test(f.sessionId) ? f.sessionId : null,
+      model: readFolderModel(f?.model) ?? null,
       permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : "default",
       rules: normalizeRules(f?.rules),
       sessionRules: cleanRules(f?.sessionRules)
@@ -2245,6 +2273,7 @@ var Store = class _Store {
         createdAt: now(),
         ownSession: readOwnSession(input.ownSession) ?? false,
         sessionId: null,
+        model: null,
         permissionMode: "default",
         rules: defaultRules(),
         sessionRules: []
@@ -2285,6 +2314,13 @@ var Store = class _Store {
           throw refuse(400, `Unknown permission mode "${changes.permissionMode}".`);
         }
         folder.permissionMode = changes.permissionMode;
+      }
+      if (changes.model !== void 0) {
+        const model = readFolderModel(changes.model);
+        if (model === void 0) {
+          throw refuse(400, `"${changes.model}" is not a model name. Use one such as sonnet or claude-sonnet-5-6.`);
+        }
+        folder.model = model;
       }
       if (changes.addRule !== void 0) {
         const { list, rule } = changes.addRule ?? {};
@@ -4420,6 +4456,41 @@ function findClaude(explicit) {
   }
   return null;
 }
+var TAIL_BYTES2 = 64 * 1024;
+function failureOf(log, model) {
+  if (!log) return null;
+  let text;
+  try {
+    const fd = fs14.openSync(log.file, "r");
+    try {
+      const size = fs14.fstatSync(fd).size;
+      const start = Math.max(log.from, size - TAIL_BYTES2);
+      const buf = Buffer.alloc(Math.max(0, size - start));
+      fs14.readSync(fd, buf, 0, buf.length, start);
+      text = buf.toString("utf8");
+    } finally {
+      fs14.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  let reason = null;
+  for (const line2 of text.split("\n")) {
+    if (!line2.startsWith("{")) continue;
+    let record;
+    try {
+      record = JSON.parse(line2);
+    } catch {
+      continue;
+    }
+    if (record?.type === "assistant" && record.error === "model_not_found") {
+      const which = model ? `the model "${model}"` : "the model set in Claude Code";
+      return `Claude Code cannot use ${which}. It may not exist, or your account has no access to it. Choose another model for this folder.`;
+    }
+    if (record?.type === "result") reason = record.is_error === true && typeof record.result === "string" ? lastLine(record.result) : null;
+  }
+  return reason;
+}
 function lastLine(text) {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
   return lines.length ? lines[lines.length - 1].slice(0, 400) : null;
@@ -4798,6 +4869,7 @@ var FolderRunner = class {
     } catch {
       return;
     }
+    this.forgetOldModels(folders);
     const max = this.options.maxSessions ?? DEFAULT_MAX_SESSIONS;
     for (const folder of folders) {
       if (!folder.ownSession || this.runs.has(folder.id)) continue;
@@ -4847,6 +4919,15 @@ var FolderRunner = class {
     );
     await Promise.all(exits);
   }
+  /** Another model was chosen since a folder failed: that error is settled, and there is nothing to wait for. */
+  forgetOldModels(folders) {
+    let settled = false;
+    for (const folder of folders) {
+      const error = this.errors.get(folder.id);
+      if (error && error.model !== folder.model) settled = this.errors.delete(folder.id) || settled;
+    }
+    if (settled) this.changed();
+  }
   backingOff(id) {
     const error = this.errors.get(id);
     if (!error) return false;
@@ -4856,7 +4937,7 @@ var FolderRunner = class {
   launch(folder) {
     const claude = findClaude(this.options.claudeBin);
     if (!claude) {
-      this.fault(folder.id, NO_CLAUDE);
+      this.fault(folder.id, NO_CLAUDE, folder.model);
       return;
     }
     let sessionId = folder.sessionId;
@@ -4867,11 +4948,13 @@ var FolderRunner = class {
       rights = this.store.updateFolder(folder.id, { sessionId });
     }
     const cli = this.options.cli ?? cliCommand(this.store.root);
+    const model = folder.model ?? (resume ? configuredModel(this.store.root) : null);
     const args = [
       "-p",
       folderPrompt(folder, cli),
       resume ? "--resume" : "--session-id",
       sessionId,
+      ...model ? ["--model", model] : [],
       "--permission-mode",
       folder.permissionMode,
       // its own board commands must never wait on a prompt: before it holds a card,
@@ -4886,13 +4969,16 @@ var FolderRunner = class {
       "--verbose"
     ];
     const logDir = path19.join(this.store.paths.runtime, "folder-runs");
+    const logFile = path19.join(logDir, `${folder.id}.log`);
     let log = null;
+    let from2 = 0;
     try {
       fs18.mkdirSync(logDir, { recursive: true });
-      log = fs18.openSync(path19.join(logDir, `${folder.id}.log`), "a");
+      log = fs18.openSync(logFile, "a");
       fs18.writeSync(log, `
---- ${(/* @__PURE__ */ new Date()).toISOString()} ${resume ? "resume" : "new"} session ${sessionId}
+--- ${(/* @__PURE__ */ new Date()).toISOString()} ${resume ? "resume" : "new"} session ${sessionId}${model ? ` on ${model}` : ""}
 `);
+      from2 = fs18.fstatSync(log).size;
     } catch {
       log = null;
     }
@@ -4907,7 +4993,7 @@ var FolderRunner = class {
       });
     } catch (err) {
       if (log !== null) fs18.closeSync(log);
-      this.fault(folder.id, `Could not start Claude Code: ${err.message}`);
+      this.fault(folder.id, `Could not start Claude Code: ${err.message}`, folder.model);
       return;
     }
     const run3 = {
@@ -4916,6 +5002,8 @@ var FolderRunner = class {
       worker: folderWorkerName(folder),
       startedAt: (/* @__PURE__ */ new Date()).toISOString(),
       rights: rightsKey(rights),
+      model: folder.model,
+      log: log === null ? null : { file: logFile, from: from2 },
       stderr: "",
       stopped: false
     };
@@ -4945,7 +5033,7 @@ var FolderRunner = class {
   }
   /** Tidy up after a run: cards it left In Progress, and the folder's error state. */
   finished(folder, run3, code, error) {
-    let reason = error?.message ?? lastLine(run3.stderr) ?? `Claude Code exited with code ${code}.`;
+    let reason = error?.message ?? (code === 0 ? null : failureOf(run3.log, run3.model)) ?? lastLine(run3.stderr) ?? `Claude Code exited with code ${code}.`;
     for (const task of this.held(folder.id, run3)) {
       if (run3.stopped || this.closed) {
         this.requeue(task, run3.stopped && !this.closed ? `Folder ${folder.name}'s session was stopped.` : "The board stopped while this card was being worked.");
@@ -4962,7 +5050,7 @@ var FolderRunner = class {
       reason = "The folder session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.";
     }
     if (ok) this.errors.delete(folder.id);
-    else this.fault(folder.id, reason);
+    else this.fault(folder.id, reason, run3.model);
     this.changed();
     if (!this.closed) this.tick();
   }
@@ -4976,7 +5064,7 @@ var FolderRunner = class {
       return [];
     }
   }
-  /** `next` hands a session with outdated rights no card, so that it ends and starts again with the new ones. */
+  /** `next` hands a session with outdated rights or another model no card, so that it ends and starts again with the new ones. */
   rightsChanged(folderId, run3) {
     try {
       const folder = this.store.folders().find((f) => f.id === folderId);
@@ -5014,9 +5102,9 @@ var FolderRunner = class {
       for (const task of held) this.requeue(task, "The board restarted while this card was being worked.");
     }
   }
-  fault(id, message) {
+  fault(id, message, model) {
     const previous = this.errors.get(id);
-    this.errors.set(id, { message, at: (/* @__PURE__ */ new Date()).toISOString(), failures: (previous?.failures ?? 0) + 1 });
+    this.errors.set(id, { message, at: (/* @__PURE__ */ new Date()).toISOString(), failures: (previous?.failures ?? 0) + 1, model });
     this.changed();
   }
   changed() {
@@ -7001,7 +7089,7 @@ function foldersCommand(store) {
 }
 function folderCommand(store, args, positional) {
   const [action, ref, ...rest] = positional;
-  const usage = 'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | session <folder> on|off|reset | remove <folder>';
+  const usage = 'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | session <folder> on|off|reset | model <folder> <name>|default | remove <folder>';
   const resolve = () => {
     const found = ref ? store.findFolder(ref) : null;
     if (!found) throw new Error(ref ? `No folder "${ref}"` : usage);
@@ -7033,6 +7121,13 @@ function folderCommand(store, args, positional) {
       const folder = store.updateFolder(resolve().id, changes);
       if (state === "reset") return console.log(`folder "${folder.name}": its next session starts fresh`);
       return console.log(`folder "${folder.name}" ${folder.ownSession ? "now runs in its own session" : "is worked by any worker again"}`);
+    }
+    case "model": {
+      const [model] = rest;
+      if (!model) throw new Error(usage);
+      const folder = store.updateFolder(resolve().id, { model });
+      const on = folder.model ? `on ${folder.model}` : "on the model set in Claude Code";
+      return console.log(`folder "${folder.name}": its own session runs ${on}, from its next card on`);
     }
     case "remove": {
       const folder = resolve();
@@ -7845,7 +7940,7 @@ Everyday:
   relate <id> <other>...                   link cards whose context Claude reads with this one
   unrelate <id> <other>...                 remove those links
   folders                                  the board's folders as JSON (optional grouping)
-  folder add "name" [--color] [--own-session]   create a folder  (also: rename, color, session, remove)
+  folder add "name" [--color] [--own-session]   create a folder  (also: rename, color, session, model, remove)
   file <id> <folder|none>                  put a card in a folder, or take it out
   agents                                   the project's agents (.claude/agents) as JSON
   assign <id> <agent|none>                 hand a card to an agent; the worker delegates it
