@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { normalizeFolders } from '../src/core/folder.ts';
 import { normalizeTask, type Task } from '../src/core/task.ts';
 import {
   NODE_H,
@@ -9,11 +10,12 @@ import {
   loadPositions,
   placeMissing,
   fitZoom,
+  reveal,
   savePositions,
   tidyLayout,
   tidyToFit,
 } from '../web/src/lib/graph.ts';
-import { RelationsModal } from '../web/src/components/RelationsModal.tsx';
+import { SessionsModal } from '../web/src/components/SessionsModal.tsx';
 
 const card = (n: number, extra: object = {}): Task =>
   normalizeTask({ id: `t_${n}`, number: n, title: `Card ${n}`, column: 'backlog', ...extra }, `t_${n}`);
@@ -21,7 +23,7 @@ const card = (n: number, extra: object = {}): Task =>
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
-describe('relations layout', () => {
+describe('links layout', () => {
   it('draws related links and derived-from links, never to cards that are not shown', () => {
     const tasks = [card(1, { related: ['t_2', 't_gone'] }), card(2), card(3, { derivedFrom: 't_1' })];
     expect(edgesOf(tasks)).toEqual([
@@ -107,19 +109,25 @@ describe('relations layout', () => {
   });
 });
 
-describe('relations view', () => {
-  const view = (tasks: Task[], handlers: Partial<Parameters<typeof RelationsModal>[0]> = {}) =>
-    render(
-      <RelationsModal
-        projectId="p"
-        tasks={tasks}
-        onClose={vi.fn()}
-        onOpenCard={vi.fn()}
-        onLink={vi.fn(() => null)}
-        onUnlink={vi.fn()}
-        {...handlers}
-      />,
-    );
+describe('links tab', () => {
+  const element = (tasks: Task[], handlers: Partial<Parameters<typeof SessionsModal>[0]> = {}) => (
+    <SessionsModal
+      projectId="p"
+      tasks={tasks}
+      folders={[]}
+      sessions={[]}
+      api={null}
+      initialTab="links"
+      onClose={vi.fn()}
+      renderCard={(id) => <p>Detail of {id}</p>}
+      onUpdateFolder={vi.fn(async () => null)}
+      onOpenFolders={vi.fn()}
+      onLink={vi.fn(() => null)}
+      onUnlink={vi.fn()}
+      {...handlers}
+    />
+  );
+  const view = (...args: Parameters<typeof element>) => render(element(...args));
 
   it('shows every card and an arrow for each link', () => {
     const { container } = view([card(1, { related: ['t_2'] }), card(2), card(3, { derivedFrom: 't_1' })]);
@@ -151,9 +159,7 @@ describe('relations view', () => {
     fireEvent.pointerEnter(wire);
     expect(screen.queryByRole('button', { name: /Remove the link/ })).toBeNull();
     // then the link is gone from the board
-    rerender(
-      <RelationsModal projectId="p" tasks={[card(1), card(2)]} onClose={vi.fn()} onOpenCard={vi.fn()} onLink={vi.fn(() => null)} onUnlink={vi.fn()} />,
-    );
+    rerender(element([card(1), card(2)]));
     expect(container.querySelector('[data-edge]')).toBeNull();
     expect(screen.queryByRole('button', { name: /Remove the link/ })).toBeNull();
   });
@@ -205,18 +211,16 @@ describe('relations view', () => {
   });
 
   it('opens a card on a click that is not a drag', () => {
-    const onOpenCard = vi.fn();
-    view([card(1)], { onOpenCard });
+    view([card(1)]);
     fireEvent.pointerDown(screen.getByRole('button', { name: '#1 Card 1' }), { button: 0, clientX: 10, clientY: 10 });
     act(() => {
       window.dispatchEvent(new MouseEvent('pointerup'));
     });
-    expect(onOpenCard).toHaveBeenCalledWith('t_1');
+    expect(screen.getByText('Detail of t_1')).toBeTruthy();
   });
 
   it('moves a dragged card, keeps it on top and remembers where it went', () => {
-    const onOpenCard = vi.fn();
-    view([card(1), card(2)], { onOpenCard });
+    view([card(1), card(2)]);
     const node = screen.getByRole('button', { name: '#1 Card 1' });
     const before = { left: node.style.left, top: node.style.top };
     fireEvent.pointerDown(node, { button: 0, clientX: 10, clientY: 10 });
@@ -226,7 +230,7 @@ describe('relations view', () => {
     act(() => {
       window.dispatchEvent(new MouseEvent('pointerup'));
     });
-    expect(onOpenCard).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Detail of/)).toBeNull();
     expect({ left: node.style.left, top: node.style.top }).not.toEqual(before);
     expect(node.className).toContain('z-[15]');
     expect(loadPositions('p').t_1).toEqual({ x: parseFloat(node.style.left), y: parseFloat(node.style.top) });
@@ -241,7 +245,7 @@ describe('relations view', () => {
         <button onClick={() => openOther('t_2')}>go to 2</button>
       </div>
     ));
-    view([card(1, { related: ['t_2'] }), card(2)], { onClose, renderCard, onOpenCard: undefined });
+    view([card(1, { related: ['t_2'] }), card(2)], { onClose, renderCard });
     const node = screen.getByRole('button', { name: '#1 Card 1' });
     fireEvent.pointerDown(node, { button: 0, clientX: 10, clientY: 10 });
     act(() => {
@@ -345,5 +349,41 @@ describe('relations view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Tidy up' }));
     const saved = loadPositions('p');
     expect(saved.t_1.x).toBeLessThan(saved.t_2.x);
+  });
+
+  it('shows only linked cards until all are asked for, each with its folder', () => {
+    const folders = normalizeFolders([{ id: 'd_a', name: 'Recipes', color: 'lime' }]);
+    view([card(1, { related: ['t_2'], folder: 'd_a' }), card(2), card(3)], { folders });
+    expect(screen.getByRole('button', { name: '#1 Card 1' }).textContent).toContain('Recipes');
+    expect(screen.queryByRole('button', { name: '#3 Card 3' })).toBeNull();
+    expect(screen.getByText('2 linked cards')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all cards' }));
+    expect(screen.getByRole('button', { name: '#3 Card 3' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Linked cards only' }));
+    expect(screen.queryByRole('button', { name: '#3 Card 3' })).toBeNull();
+  });
+
+  it('keeps where a hidden card sits, and shows it there', () => {
+    savePositions('p', { t_1: { x: 40, y: 40 }, t_2: { x: 400, y: 40 }, t_3: { x: 777, y: 300 } });
+    view([card(1, { related: ['t_2'] }), card(2), card(3)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Tidy up' }));
+    expect(loadPositions('p').t_3).toEqual({ x: 777, y: 300 });
+    fireEvent.click(screen.getByRole('button', { name: 'Show all cards' }));
+    expect(screen.getByRole('button', { name: '#3 Card 3' }).style.left).toBe('777px');
+  });
+
+  it('moves a hidden card aside when another has taken its place', () => {
+    const next = reveal([card(1), card(2)], { t_1: { x: 40, y: 40 } }, { t_1: { x: 900, y: 0 }, t_2: { x: 60, y: 50 } });
+    expect(next.t_1).toEqual({ x: 40, y: 40 });
+    expect(next.t_2.y).toBeGreaterThan(40 + NODE_H);
+  });
+
+  it('keeps a card in view after its last link is removed', () => {
+    const { container, rerender } = view([card(1, { related: ['t_2'] }), card(2), card(3)]);
+    fireEvent.pointerEnter(container.querySelector('[data-edge="t_1>t_2"]')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the link from #1 to #2' }));
+    rerender(element([card(1), card(2), card(3)]));
+    expect(screen.getByRole('button', { name: '#2 Card 2' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '#3 Card 3' })).toBeNull();
   });
 });

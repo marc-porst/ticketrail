@@ -178,7 +178,7 @@ export function CardFace({
 }
 
 /** The status line on the leading edge: green with a passing light while Claude works, amber when it needs you. */
-function Rail({ waiting }: { waiting: boolean }) {
+export function Rail({ waiting }: { waiting: boolean }) {
   return (
     <span
       aria-hidden="true"
@@ -188,13 +188,13 @@ function Rail({ waiting }: { waiting: boolean }) {
 }
 
 /** The latest thing Claude logged in this run. What the board or the user noted on the card is not a step. */
-function currentStep(task: Task): string {
+export function currentStep(task: Task): string {
   const step = task.activity.findLast((a) => a.step && (!task.startedAt || a.at >= task.startedAt));
   return step?.text ?? 'Just started. The first step shows up here.';
 }
 
 /** How long the run has been going, on its own clock: no event arrives while time passes. */
-function Elapsed({ since }: { since: string | null }) {
+export function Elapsed({ since }: { since: string | null }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 20_000);

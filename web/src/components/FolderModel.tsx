@@ -1,16 +1,11 @@
 import { useState } from 'react';
+import { lastUsed } from '../lib/sessions.ts';
 import { MODEL_ALIASES, modelLabel, type Folder, type Task } from '../lib/types.ts';
 import type { FolderChanges } from './FoldersModal.tsx';
 
 const OTHER = 'other…';
 const isAlias = (model: string) => (MODEL_ALIASES as readonly string[]).includes(model);
 const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
-
-/** The model that worked the latest card of the folder's present session, as its transcript had it. */
-function lastUsed(folder: Folder, tasks: readonly Task[]): string | null {
-  const mine = tasks.filter((t) => t.model && t.startedAt && folder.sessionId && t.session?.id === folder.sessionId);
-  return mine.sort((a, b) => b.startedAt!.localeCompare(a.startedAt!))[0]?.model ?? null;
-}
 
 /** Which model a folder's own session runs on. */
 export function FolderModel({

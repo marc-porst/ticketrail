@@ -209,7 +209,7 @@ can pause as long as you like while you hold it. It works with the chat closed, 
 - **No card is open:** the board chat opens and listens.
 
 A short press does what it always did. Holding does nothing while you are in another text field, or
-while another window such as Settings, Skills or Relations is open.
+while another window such as Settings, Skills or Sessions is open.
 
 **Esc** stops listening without sending. Typing or pressing **Send** stops it too.
 
@@ -316,11 +316,12 @@ second half of a split-up job. **Drop one card onto another** (on its lower half
 that card, it also gets the other card's description, plan and result as background, so it knows
 what was decided before.
 
-To see all of that at once, click **Relations** in the top bar. Every card appears on a map, with
-an arrow from each card to the cards it reads. Hover a card to light up its links.
+To see all links at once, click **Sessions** in the top bar and then **Links**. The linked cards
+appear on a map, each with its folder, and an arrow runs from each card to the cards it reads. Hover
+a card to light up its links. **Show all cards** adds the ones without links.
 
 <p align="center">
-  <img src="docs/images/guide-relations.png" alt="The Relations map: cards as boxes with arrows between them; the hovered card's two links are lit up" width="640">
+  <img src="docs/images/guide-links.png" alt="The Links tab: cards as boxes in their folder's colour with arrows between them; the hovered card's links are lit up and the rest is dimmed" width="640">
 </p>
 
 On the map you can:
@@ -1038,14 +1039,47 @@ ticketrail unrelate <id> #12       # unlink
 ticketrail add "Fix margins" --related 15
 ```
 
-### The Relations view
+### The Sessions view
 
-**Relations** in the top bar (with the number of links) opens a map of every card on the board.
-Each card shows its lane, type and number. A solid arrow means "reads as context": it runs straight
-from the card that holds the link to the card it reads. A dashed violet arrow points from a card to the
-investigation it was derived from.
+**Sessions** in the top bar shows every Claude session of the board: which cards it is on, what it
+remembers and how large it has become. The number beside the button counts the sessions at work right
+now, also those waiting for your answer.
 
-- **See everything at once.** The map opens zoomed so every card and arrow fits the window. Zoom
+<p align="center">
+  <img src="docs/images/guide-relations.png" alt="The Sessions view: one panel per session with its size, the card it works on, what it knows and the cards it remembers" width="820">
+</p>
+
+Each folder with [its own session](#folders) has a panel, running ones first:
+
+- **On the left:** the folder's model, whether the session is running, idle, waiting on you or stopped
+  with an error, and its size. Claude reads that many tokens again with every step. From 200,000 on,
+  the view says that a reset could pay off, and why. That is only a hint; nothing resets by itself.
+- **Now and Next:** the card it is on, with the latest step and the time, and the cards waiting.
+- **What it knows:** the saved summary, marked when it is out of date. **Update** and **Write one** run
+  Claude once on an excerpt; everything else here only reads files and costs no tokens.
+- **At the bottom:** the cards it remembers in full, and dashed the ones it knows only through Claude
+  Code's own summary.
+- **Open memory** opens the folder's memory. **Reset session** asks first, and offers to save the
+  summary as a context file before the session is gone.
+
+A Claude started in a terminal has a panel while it works a card, too. Folders whose session has not
+started are listed below, then the **Earlier sessions**: reset ones and terminal workers, with the
+folders and cards they worked. Only sessions that a card recorded are listed. Click any card to open
+it on the right.
+
+Opened from another device, the view leaves out size and summary; those are only shown on the
+computer that runs the board.
+
+### The Links tab
+
+**Links** in the Sessions view (with the number of links) is a map of the linked cards. Each shows its
+folder in the folder's colour, its lane and number. A solid arrow means "reads as context": it runs
+straight from the card that holds the link to the card it reads. A dashed violet arrow points from a
+card to the investigation it was derived from.
+
+- **Show all cards** adds the cards without links, so you can draw new ones; **Linked cards only**
+  hides them again. A board without any link starts with all cards.
+- **See everything at once.** The map opens zoomed so every card on it fits the window. Zoom
   with **−** and **+**, Ctrl/⌘ + scroll, or click the percentage to fit again.
 - **New card:** use **+ New card**, double-click empty space, or drop a link you are drawing on
   empty space. A small title field appears in that spot; Enter creates the card in Backlog (Esc
@@ -1070,7 +1104,7 @@ browser only, per project; the links themselves are stored on the cards like any
 
 ## Deleting a card
 
-**Delete card** at the bottom of a card's drawer (or of the panel in the Relations view) removes
+**Delete card** at the bottom of a card's drawer (or of the panel in the Sessions view) removes
 the card for good:
 
 - its file in `.ticketrail/tasks/`, its attachments in `.ticketrail/files/` and its saved

@@ -1,5 +1,5 @@
 import type { Api } from './api.ts';
-import { contextNameFrom, isContextName, sameName, type MemoryRun, type SessionEntry } from './types.ts';
+import { contextNameFrom, isContextName, sameName, type FolderMemory, type MemoryRun, type SessionEntry } from './types.ts';
 
 /** What the memory view shows, as Markdown for a context file. */
 
@@ -7,6 +7,29 @@ export const cardName = (run: MemoryRun) => `${run.card.number ? `#${run.card.nu
 
 /** When and how a run went, as far as that is known. */
 const facts = (run: MemoryRun) => [run.mode && (run.mode === 'plan' ? 'Plan' : 'Implement'), run.at?.slice(0, 10)].filter(Boolean).join(', ');
+
+/** Why there is nothing, or less than usual, to show. */
+export const MEMORY_NOTICE: Record<Exclude<FolderMemory['status'], 'ready'>, string> = {
+  off: 'This folder has no session of its own, so nothing is remembered for it. Turn on “Own session” under Folders to give it one.',
+  none: 'Nothing remembered yet. The session begins with the first card in this folder.',
+  gone: 'Claude Code has removed this session, as it does with old ones. The next card starts a new one that remembers nothing.',
+  foreign: 'The session noted for this folder was started in another project, so it is not shown. Reset the session under Folders to start a new one.',
+};
+
+function onceEach(runs: readonly MemoryRun[]): MemoryRun[] {
+  const seen = new Set<string>();
+  return runs.filter((r) => {
+    const key = r.card.id ?? r.id;
+    return !seen.has(key) && seen.add(key);
+  });
+}
+
+/** The cards a session knows in full, and those it knows only through a summary; each card once, newest first. */
+export function remembered(runs: readonly MemoryRun[]): { known: MemoryRun[]; older: MemoryRun[] } {
+  const known = onceEach(runs.filter((r) => r.inMemory));
+  const ids = new Set(known.map((r) => r.card.id ?? r.id));
+  return { known, older: onceEach(runs.filter((r) => !r.inMemory)).filter((r) => !ids.has(r.card.id ?? r.id)) };
+}
 
 export function cardsMarkdown(runs: readonly MemoryRun[]): string {
   return runs.map((r) => `- ${cardName(r)}${facts(r) ? ` (${facts(r)})` : ''}`).join('\n');

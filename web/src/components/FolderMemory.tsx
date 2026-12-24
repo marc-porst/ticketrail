@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { Api } from '../lib/api.ts';
 import { cx, FOLDER_TONE, relativeTime } from '../lib/ui.ts';
 import {
@@ -9,7 +9,8 @@ import {
   type MemoryRun,
   type SessionEntry,
 } from '../lib/types.ts';
-import { allEntries, cardName, cardsMarkdown, runMarkdown } from '../lib/memoryText.ts';
+import { MEMORY_NOTICE, allEntries, cardName, cardsMarkdown, remembered, runMarkdown } from '../lib/memoryText.ts';
+import { useFolderMemory } from '../lib/useFolderMemory.ts';
 import { DocMarkdown } from './DocMarkdown.tsx';
 import { FolderIcon } from './FolderGroup.tsx';
 import { SaveMemory, type Passage } from './SaveMemory.tsx';
@@ -17,16 +18,7 @@ import { SessionRows } from './SessionFeed.tsx';
 
 type Tab = 'knows' | 'history' | 'files';
 
-const POLL_MS = 2_000;
 const count = (n: number) => n.toLocaleString('en-US');
-
-/** Why there is nothing, or less than usual, to show. */
-const NOTICE: Record<Exclude<Memory['status'], 'ready'>, string> = {
-  off: 'This folder has no session of its own, so nothing is remembered for it. Turn on “Own session” under Folders to give it one.',
-  none: 'Nothing remembered yet. The session begins with the first card in this folder.',
-  gone: 'Claude Code has removed this session, as it does with old ones. The next card starts a new one that remembers nothing.',
-  foreign: 'The session noted for this folder was started in another project, so it is not shown. Reset the session under Folders to start a new one.',
-};
 
 /** What a folder's own session remembers. Looking costs nothing and changes nothing. */
 export function FolderMemory({
@@ -45,43 +37,12 @@ export function FolderMemory({
   /** Open the context view on a file that was just saved from here. */
   onOpenContext: (name: string, scope: string) => void;
 }) {
-  const [memory, setMemory] = useState<Memory | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { memory, error, loading, load, attempt, alive } = useFolderMemory(api, folder);
   const [tab, setTab] = useState<Tab>('knows');
-  const [loading, setLoading] = useState(false);
   /** The text the save dialog is open on. */
   const [passage, setPassage] = useState<Passage | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const marked = useSelectionIn(content);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => void (alive.current = false);
-  }, []);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const found = await api.folderMemory(folder.id);
-      if (!alive.current) return;
-      setMemory(found);
-      setError(null);
-    } catch (err) {
-      if (alive.current) setError((err as Error).message);
-    } finally {
-      if (alive.current) setLoading(false);
-    }
-  }, [api, folder.id]);
-
-  // a reset gives the folder another session, or none
-  useEffect(() => void load(), [load, folder.sessionId, folder.ownSession]);
-
-  const writing = memory?.job.running ?? false;
-  useEffect(() => {
-    if (!writing) return;
-    const timer = setInterval(() => void load(), POLL_MS);
-    return () => clearInterval(timer);
-  }, [writing, load]);
 
   useEffect(() => {
     if (passage) return; // Escape belongs to the save dialog
@@ -89,15 +50,6 @@ export function FolderMemory({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, passage]);
-
-  const attempt = async (work: () => Promise<unknown>) => {
-    try {
-      setError(null);
-      await work();
-    } catch (err) {
-      if (alive.current) setError((err as Error).message);
-    }
-  };
 
   /** Read these runs to their start, then offer them for saving. */
   const saveRuns = (runs: MemoryRun[], onProgress: (done: number) => void) =>
@@ -191,7 +143,7 @@ export function FolderMemory({
           ) : (
             <>
               {memory.status !== 'ready' && (
-                <p className="mb-4 rounded-lg border border-[var(--color-line)] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-400">{NOTICE[memory.status]}</p>
+                <p className="mb-4 rounded-lg border border-[var(--color-line)] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-400">{MEMORY_NOTICE[memory.status]}</p>
               )}
               {tab === 'knows' && (
                 <Knows
@@ -274,9 +226,7 @@ function Knows({
   onStop: () => Promise<void>;
   onSave: (passage: Passage) => void;
 }) {
-  const known = onceEach(memory.runs.filter((r) => r.inMemory));
-  const ids = new Set(known.map((r) => r.card.id ?? r.id));
-  const older = onceEach(memory.runs.filter((r) => !r.inMemory)).filter((r) => !ids.has(r.card.id ?? r.id));
+  const { known, older } = remembered(memory.runs);
   const ready = memory.status === 'ready';
   return (
     <div className="flex flex-col gap-6">
@@ -337,14 +287,6 @@ function Knows({
       )}
     </div>
   );
-}
-
-function onceEach(runs: MemoryRun[]): MemoryRun[] {
-  const seen = new Set<string>();
-  return runs.filter((r) => {
-    const key = r.card.id ?? r.id;
-    return !seen.has(key) && seen.add(key);
-  });
 }
 
 function CardList({ runs, onOpenCard, faint = false }: { runs: MemoryRun[]; onOpenCard: (id: string) => void; faint?: boolean }) {

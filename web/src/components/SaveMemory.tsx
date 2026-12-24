@@ -34,6 +34,7 @@ export function SaveMemory({
   folder,
   passage,
   working,
+  resetAfter = false,
   onClose,
   onSaved,
 }: {
@@ -42,6 +43,8 @@ export function SaveMemory({
   passage: Passage;
   /** The folder's session is on a card right now. */
   working: boolean;
+  /** Offer the reset as already chosen: saving is the step before it. */
+  resetAfter?: boolean;
   onClose: () => void;
   onSaved: (name: string, scope: string) => void;
 }) {
@@ -53,7 +56,7 @@ export function SaveMemory({
   const [typed, setTyped] = useState<string | null>(null);
   /** The file to append to, or null for a new one. */
   const [target, setTarget] = useState<string | null>(null);
-  const [reset, setReset] = useState(false);
+  const [reset, setReset] = useState(resetAfter);
   /** Written, but the reset after it failed. It must not be written a second time. */
   const [saved, setSaved] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
