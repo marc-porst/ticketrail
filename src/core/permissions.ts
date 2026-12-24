@@ -122,9 +122,11 @@ export interface FolderRights {
   sessionRules: string[];
 }
 
-/** Changes whenever a folder's rights do, so a running session can tell its own are out of date. */
-export function rightsKey(folder: FolderRights): string {
-  return JSON.stringify([folder.permissionMode, folder.rules.allow, folder.rules.ask, folder.rules.deny, folder.sessionRules]);
+/** Changes whenever a folder's rights or its model do, so a running session can tell what it started with is out of date. */
+export function rightsKey(folder: FolderRights & { model?: string | null }): string {
+  const key: unknown[] = [folder.permissionMode, folder.rules.allow, folder.rules.ask, folder.rules.deny, folder.sessionRules];
+  if (folder.model) key.push(folder.model);
+  return JSON.stringify(key);
 }
 
 /**

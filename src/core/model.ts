@@ -115,6 +115,33 @@ export function resolveModel(explicit?: string): string | null {
   return process.env.ANTHROPIC_MODEL || null;
 }
 
+/** Where an administrator pins settings for everyone on the machine. */
+const MANAGED = ['/Library/Application Support/ClaudeCode/managed-settings.json', '/etc/claude-code/managed-settings.json'];
+
+/**
+ * The model a new session in this project starts on: what is set in Claude
+ * Code, in the order it looks itself, or `default` for the account's own.
+ *
+ * Needed because a resumed session stays on the model it last ran on, and
+ * `--model default` skips the settings. Neither follows a changed setting.
+ */
+export function configuredModel(root: string, home = claudeHome(), managed = MANAGED): string {
+  const settings = [
+    ...managed,
+    path.join(root, '.claude', 'settings.local.json'),
+    path.join(root, '.claude', 'settings.json'),
+    path.join(home, 'settings.json'),
+  ].map((file) => {
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return null; // not there, or not readable as JSON: Claude Code passes it by too
+    }
+  });
+  const set = [...settings.map((s) => s?.env?.ANTHROPIC_MODEL), process.env.ANTHROPIC_MODEL, ...settings.map((s) => s?.model)];
+  return set.find((model) => typeof model === 'string' && model.trim())?.trim() ?? 'default';
+}
+
 /** `claude-opus-5` -> `Opus 5`. Anything unfamiliar is shown as it is. */
 export function modelLabel(model: string): string {
   const bare = model.replace(/\[[^\]]*\]$/, ''); // a context-window suffix

@@ -41,6 +41,7 @@ export type { Folder, FolderColor, FolderPermissionMode } from '../../../src/cor
 export {
   FOLDER_COLORS,
   MAX_FOLDER_NAME,
+  MODEL_ALIASES,
   effectiveFolder,
   folderWorkerName,
   laneOrder,

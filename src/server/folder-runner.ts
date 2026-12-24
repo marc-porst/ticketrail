@@ -5,9 +5,9 @@ import path from 'node:path';
 import type { Store } from '../core/store.ts';
 import { isHeld, type Task } from '../core/task.ts';
 import { folderWorkerName, mayClaim, type Folder } from '../core/folder.ts';
-import { findTranscript } from '../core/model.ts';
+import { configuredModel, findTranscript } from '../core/model.ts';
 import { cliCommand } from '../core/board-init.ts';
-import { findClaude, lastLine, NO_CLAUDE } from './claude.ts';
+import { failureOf, findClaude, lastLine, NO_CLAUDE } from './claude.ts';
 import { rightsKey, sessionPermissions } from '../core/permissions.ts';
 import type { FolderSessionState } from '../core/presence.ts';
 
@@ -61,8 +61,11 @@ interface Run {
   /** The worker name its claims carry, as it was when the run started. */
   worker: string;
   startedAt: string;
-  /** The folder's rights as this run got them. */
+  /** The folder's rights and model as this run got them. */
   rights: string;
+  model: string | null;
+  /** Where this run's output is, and where in that file it starts. */
+  log: { file: string; from: number } | null;
   stderr: string;
   stopped: boolean;
 }
@@ -87,7 +90,7 @@ export class FolderRunner {
   private readonly store: Store;
   private readonly options: FolderRunnerOptions;
   private readonly runs = new Map<string, Run>();
-  private readonly errors = new Map<string, { message: string; at: string; failures: number }>();
+  private readonly errors = new Map<string, { message: string; at: string; failures: number; model: string | null }>();
   private timer: NodeJS.Timeout | null = null;
   private closed = false;
 
@@ -134,6 +137,7 @@ export class FolderRunner {
     } catch {
       return; // a board mid-write or gone: try again next time
     }
+    this.forgetOldModels(folders);
     const max = this.options.maxSessions ?? DEFAULT_MAX_SESSIONS;
     for (const folder of folders) {
       if (!folder.ownSession || this.runs.has(folder.id)) continue;
@@ -189,6 +193,16 @@ export class FolderRunner {
     await Promise.all(exits);
   }
 
+  /** Another model was chosen since a folder failed: that error is settled, and there is nothing to wait for. */
+  private forgetOldModels(folders: Folder[]): void {
+    let settled = false;
+    for (const folder of folders) {
+      const error = this.errors.get(folder.id);
+      if (error && error.model !== folder.model) settled = this.errors.delete(folder.id) || settled;
+    }
+    if (settled) this.changed();
+  }
+
   private backingOff(id: string): boolean {
     const error = this.errors.get(id);
     if (!error) return false;
@@ -199,7 +213,7 @@ export class FolderRunner {
   private launch(folder: Folder): void {
     const claude = findClaude(this.options.claudeBin);
     if (!claude) {
-      this.fault(folder.id, NO_CLAUDE);
+      this.fault(folder.id, NO_CLAUDE, folder.model);
       return;
     }
     // resume the folder's conversation while Claude Code still has it; otherwise start a new one
@@ -212,11 +226,14 @@ export class FolderRunner {
       rights = this.store.updateFolder(folder.id, { sessionId });
     }
     const cli = this.options.cli ?? cliCommand(this.store.root);
+    // a new session finds the model set in Claude Code by itself; a resumed one would keep its last
+    const model = folder.model ?? (resume ? configuredModel(this.store.root) : null);
     const args = [
       '-p',
       folderPrompt(folder, cli),
       resume ? '--resume' : '--session-id',
       sessionId!,
+      ...(model ? ['--model', model] : []),
       '--permission-mode',
       folder.permissionMode,
       // its own board commands must never wait on a prompt: before it holds a card,
@@ -232,11 +249,14 @@ export class FolderRunner {
     ];
 
     const logDir = path.join(this.store.paths.runtime, 'folder-runs');
+    const logFile = path.join(logDir, `${folder.id}.log`);
     let log: number | null = null;
+    let from = 0;
     try {
       fs.mkdirSync(logDir, { recursive: true });
-      log = fs.openSync(path.join(logDir, `${folder.id}.log`), 'a');
-      fs.writeSync(log, `\n--- ${new Date().toISOString()} ${resume ? 'resume' : 'new'} session ${sessionId}\n`);
+      log = fs.openSync(logFile, 'a');
+      fs.writeSync(log, `\n--- ${new Date().toISOString()} ${resume ? 'resume' : 'new'} session ${sessionId}${model ? ` on ${model}` : ''}\n`);
+      from = fs.fstatSync(log).size;
     } catch {
       log = null; // logging is a convenience; the run goes ahead without it
     }
@@ -252,7 +272,7 @@ export class FolderRunner {
       });
     } catch (err) {
       if (log !== null) fs.closeSync(log);
-      this.fault(folder.id, `Could not start Claude Code: ${(err as Error).message}`);
+      this.fault(folder.id, `Could not start Claude Code: ${(err as Error).message}`, folder.model);
       return;
     }
 
@@ -262,6 +282,8 @@ export class FolderRunner {
       worker: folderWorkerName(folder),
       startedAt: new Date().toISOString(),
       rights: rightsKey(rights),
+      model: folder.model,
+      log: log === null ? null : { file: logFile, from },
       stderr: '',
       stopped: false,
     };
@@ -292,7 +314,7 @@ export class FolderRunner {
 
   /** Tidy up after a run: cards it left In Progress, and the folder's error state. */
   private finished(folder: Folder, run: Run, code: number | null, error?: Error): void {
-    let reason = error?.message ?? lastLine(run.stderr) ?? `Claude Code exited with code ${code}.`;
+    let reason = error?.message ?? (code === 0 ? null : failureOf(run.log, run.model)) ?? lastLine(run.stderr) ?? `Claude Code exited with code ${code}.`;
     for (const task of this.held(folder.id, run)) {
       if (run.stopped || this.closed) {
         this.requeue(task, run.stopped && !this.closed ? `Folder ${folder.name}'s session was stopped.` : 'The board stopped while this card was being worked.');
@@ -312,7 +334,7 @@ export class FolderRunner {
       reason = 'The folder session ended without taking a card. Its log is in .ticketrail/.runtime/folder-runs/.';
     }
     if (ok) this.errors.delete(folder.id);
-    else this.fault(folder.id, reason);
+    else this.fault(folder.id, reason, run.model);
     this.changed();
     if (!this.closed) this.tick();
   }
@@ -333,7 +355,7 @@ export class FolderRunner {
     }
   }
 
-  /** `next` hands a session with outdated rights no card, so that it ends and starts again with the new ones. */
+  /** `next` hands a session with outdated rights or another model no card, so that it ends and starts again with the new ones. */
   private rightsChanged(folderId: string, run: Run): boolean {
     try {
       const folder = this.store.folders().find((f) => f.id === folderId);
@@ -378,9 +400,9 @@ export class FolderRunner {
     }
   }
 
-  private fault(id: string, message: string): void {
+  private fault(id: string, message: string, model: string | null): void {
     const previous = this.errors.get(id);
-    this.errors.set(id, { message, at: new Date().toISOString(), failures: (previous?.failures ?? 0) + 1 });
+    this.errors.set(id, { message, at: new Date().toISOString(), failures: (previous?.failures ?? 0) + 1, model });
     this.changed();
   }
 

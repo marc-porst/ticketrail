@@ -242,7 +242,7 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
   const [action, ref, ...rest] = positional;
   const usage =
     'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | ' +
-    'session <folder> on|off|reset | remove <folder>';
+    'session <folder> on|off|reset | model <folder> <name>|default | remove <folder>';
   const resolve = () => {
     const found = ref ? store.findFolder(ref) : null;
     if (!found) throw new Error(ref ? `No folder "${ref}"` : usage);
@@ -274,6 +274,13 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
       const folder = store.updateFolder(resolve().id, changes);
       if (state === 'reset') return console.log(`folder "${folder.name}": its next session starts fresh`);
       return console.log(`folder "${folder.name}" ${folder.ownSession ? 'now runs in its own session' : 'is worked by any worker again'}`);
+    }
+    case 'model': {
+      const [model] = rest;
+      if (!model) throw new Error(usage);
+      const folder = store.updateFolder(resolve().id, { model });
+      const on = folder.model ? `on ${folder.model}` : 'on the model set in Claude Code';
+      return console.log(`folder "${folder.name}": its own session runs ${on}, from its next card on`);
     }
     case 'remove': {
       const folder = resolve();

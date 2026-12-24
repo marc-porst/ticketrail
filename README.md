@@ -609,6 +609,20 @@ Type a command (`npm test` also covers `npm test --watch`) or one of
 this folder's cards** on a card lands in **Allowed**. What you allow **for this session** is listed
 separately and lasts across cards until you press **Reset session**. Rules belong to this one folder.
 
+**Which model it uses.** Under **Model** in the folder's row you pick what the folder runs on, for example a
+smaller model for simple cards, to go easy on your usage limit.
+
+| Choice | What it means |
+|---|---|
+| **Default** | The model set in Claude Code. Change it there, and the folder follows the next time its session starts. |
+| **Opus**, **Sonnet**, **Haiku**, **Fable** | Always the current version your Claude Code knows, so new versions need no change here. |
+| **Other model…** | Any name Claude Code accepts, such as `claude-sonnet-5-6`, to stay on one version. |
+
+A change counts from the next card on: a card in work is finished with the old model. The folder keeps its memory,
+but the new model has to read the whole conversation once, which costs extra tokens in a long session. A smaller
+model may also hold less of it. **Reset session** avoids both, if the folder can do without its memory. *Last used* shows the
+model that really worked the folder's latest card. If a model isn't available to you, the folder says so in red.
+
 **Stop** (while it runs) ends the session and puts its card back in its lane. **Reset session**
 makes the folder forget everything: its next card starts a fresh conversation. That's useful when
 the folder's history gets long, because every card re-reads it.
@@ -670,7 +684,8 @@ to your normal `/ticketrail-work` worker again.
 > - The board needs to be running (`./start.sh`) for folder sessions to start. If it stops in the
 >   middle of a card, that card goes back to its lane and is picked up again next time.
 > - Each run's output is logged in `.ticketrail/.runtime/folder-runs/<folder-id>.log`. The CLI
->   equivalent of the checkbox is `ticketrail folder session <folder> on|off|reset`.
+>   equivalent of the checkbox is `ticketrail folder session <folder> on|off|reset`,
+>   and `ticketrail folder model <folder> <name>|default` sets the model.
 
 ### Little questions, quick answers
 
@@ -1109,6 +1124,7 @@ ticketrail folder add "Auth rework" [--color rose]    # also: rename, color, rem
 ticketrail file <id> "Auth rework"                    # or: file <id> none
 ticketrail folder add "Billing" --own-session         # a folder with its own session
 ticketrail folder session "Billing" off               # on | off | reset (forget the conversation)
+ticketrail folder model "Billing" sonnet              # its session's model; default: the one set in Claude Code
 ticketrail folders                                    # list, with card counts
 ```
 
@@ -1383,6 +1399,7 @@ derive <id>                              spawn a Feature card from a finished in
 relate <id> <other>...                   link cards as context  (unrelate to remove)
 folders                                  the board's folders as JSON
 folder add "name" [--color] [--own-session]   create a folder  (rename, color, remove)
+folder model <folder> <name>|default     the model of a folder's own session
 folder session <folder> on|off|reset     run a folder in its own session, stop that, or start it fresh
 file <id> <folder|none>                  put a card in a folder, or take it out
 agents                                   the project's agents (.claude/agents) as JSON
