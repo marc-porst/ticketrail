@@ -323,7 +323,7 @@ async function permissionOnBoard(store: Store, card: Task, input: HookInput, tim
   const folder = rightsOwner(store, card, input.session_id);
   const grants = grantsFor(
     { tool: name, suggestions: input.permission_suggestions },
-    { root: store.root, folder: folder && { name: folder.name, rules: folder.rules, main: folder.id === MAIN_SESSION } },
+    { root: store.root, folder: folder && { name: folder.name, rules: folder.rules, main: folder.id === MAIN_SESSION, fresh: folder.freshSession } },
   );
   const { messages } = store.askAll(
     card.id,

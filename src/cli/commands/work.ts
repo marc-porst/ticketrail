@@ -3,7 +3,7 @@ import type { Store } from '../../core/store.ts';
 import { waitFor } from '../../core/watch.ts';
 import { startHeartbeat, touchWorker } from '../../core/presence.ts';
 import { terminalActive, terminalClaims, terminalOnDuty, terminalWaits, type TerminalWorker } from '../../core/terminal.ts';
-import { isWorkerName, type ActivityKind, type Message, type Task } from '../../core/task.ts';
+import { isWorkerName, workedSince, type ActivityKind, type Message, type Task } from '../../core/task.ts';
 import { flagBool, flagList, flagNumber, flagString, type Args } from '../args.ts';
 import { printCompact, printJson, textInput } from '../io.ts';
 import { forWorker, relatedContext } from './attach.ts';
@@ -144,6 +144,14 @@ export async function waitCommand(store: Store, args: Args): Promise<void> {
   printJson(ready ? { status: 'ready', ...ready } : { status: 'timeout' });
 }
 
+/** Has this run of a session the board started had a card already? One that is reset after each card gets no second. */
+function workedACard(store: Store, spec: WorkerSpec): boolean {
+  const since = envVar('FOLDER_RUN');
+  if (!since) return false;
+  const by = { worker: spec.name, session: store.session?.id ?? null };
+  return store.list().some((t) => workedSince(t, by, since));
+}
+
 /**
  * Has the user turned off "own session" on the folder whose session this is?
  * Then it takes no more cards: ordinary workers do now. Same when its rights changed. Only for a session the
@@ -155,6 +163,7 @@ function switchedOff(store: Store, spec: WorkerSpec): boolean {
   if (!folder?.ownSession) return true;
   // Claude Code reads a folder's rights when it starts. Changed since: take no more
   // cards, so the session ends and the board starts it again with the new ones.
+  if (folder.freshSession && workedACard(store, spec)) return true;
   const rights = envVar('FOLDER_RIGHTS');
   return rights !== undefined && rights !== rightsKey(folder);
 }
@@ -250,7 +259,10 @@ export async function nextCommand(store: Store, args: Args): Promise<void> {
     ...(spec.folder
       ? {
           folderSession: { id: spec.folder.id, name: spec.folder.name },
-          folderSessionNote: spec.folder.id === MAIN_SESSION
+          folderSessionNote: spec.folder.freshSession
+            ? 'This session is for this card alone: it is reset afterwards, and earlier cards are not in your context. What the card, ' +
+              'its chat, the related cards and the context files say is all there is. When the card is finished, end your turn; do not run next again.'
+            : spec.folder.id === MAIN_SESSION
             ? "This is the board's main session: it takes the cards without a folder and those in folders without their own " +
               'session. Its earlier cards are in your context. Keep claiming with the same --folder flag.'
             : `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; ` +

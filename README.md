@@ -438,7 +438,7 @@ waiting and it stops when nothing is left, so an idle board costs nothing. It re
 its questions and permission requests show up on the card.
 
 Click **Sessions** at the top right: its panel comes first. You see what it is doing, what it knows and what is
-next, and you can set its model and what it may do without asking. That works
+next, and you can set its model, what it may do without asking, and whether it starts fresh for each card. That works
 [like for a folder](#a-folder-with-its-own-session-no-terminal-needed-), and it starts out just as careful.
 
 **Cards on hold.** Some cards wait for a click on **Start now** (on the card) or **Start all** (under Sessions).
@@ -635,6 +635,24 @@ but the new model has to read the whole conversation once, which costs extra tok
 model may also hold less of it. **Reset session** avoids both, if the folder can do without its memory. *Last used* shows the
 model that really worked the folder's latest card. If a model isn't available to you, the folder says so in red.
 
+**Starting fresh for each card.** Tick **Reset session after each card** in the folder's row (or in its panel under
+**Sessions**, also for the main session) and every card runs in a new Claude session. The next one still starts by
+itself. Claude reads a session's whole history again with every step, so this can save a lot of tokens. It is off
+unless you tick it.
+
+| Worth it | Better not |
+|---|---|
+| The cards have little to do with each other. | Cards build on each other, and Claude should know what was decided earlier. |
+| What Claude must know is in the card or in [context files](#context-files). | You often write "as before" or "like in the last card". |
+| Many small cards one after another. | Few cards in a large project that Claude would have to explore again each time. |
+
+- **What Claude still gets:** the context files, the card with its plan, result and chat, and its linked cards.
+- **What it loses after each card:** everything else it learned, the written summary, and what you allowed **for this
+  session**. The folder's rules stay. Finished cards keep their runs in the **Session** tab.
+- A card sent back for another round starts fresh, too. Only a card that was cut off or waits for your answer goes on
+  in its own session.
+- If you tick it while Claude is working, that card is finished first.
+
 **Stop** (while it runs) ends the session and puts its card back in its lane. **Reset session**
 makes the folder forget everything: its next card starts a fresh conversation. That's useful when
 the folder's history gets long, because every card re-reads it.
@@ -697,6 +715,7 @@ to the main session again.
 >   middle of a card, that card goes back to its lane and is picked up again next time.
 > - Each run's output is logged in `.ticketrail/.runtime/folder-runs/<folder-id>.log`. The CLI
 >   equivalent of the checkbox is `ticketrail folder session <folder> on|off|reset`,
+>   `ticketrail folder fresh <folder> on|off` resets it after each card,
 >   and `ticketrail folder model <folder> <name>|default` sets the model.
 
 ### Little questions, quick answers
@@ -1066,12 +1085,15 @@ like it, running ones first:
 
 - **On the left:** the folder's model, whether the session is running, idle, waiting on you or stopped
   with an error, and its size. Claude reads that many tokens again with every step. From 200,000 on,
-  the view says that a reset could pay off, and why. That is only a hint; nothing resets by itself.
+  the view says that a reset could pay off, and why. That is only a hint; nothing resets by itself unless you tick
+  **Reset session after each card**.
 - **Now and Next:** the card it is on, with the latest step and the time, and the cards waiting.
 - **What it knows:** the saved summary, marked when it is out of date. **Update** and **Write one** run
   Claude once on an excerpt; everything else here only reads files and costs no tokens.
 - **At the bottom:** the cards it remembers in full, and dashed the ones it knows only through Claude
   Code's own summary.
+- **Reset session after each card:** for sessions that should not remember anything. Such a session says so in its
+  panel, and is idle between cards rather than *not started*.
 - **Open memory** opens the folder's memory. **Reset session** asks first, and offers to save the
   summary as a context file before the session is gone.
 
@@ -1171,6 +1193,7 @@ ticketrail folder add "Auth rework" [--color rose]    # also: rename, color, rem
 ticketrail file <id> "Auth rework"                    # or: file <id> none
 ticketrail folder add "Billing" --own-session         # a folder with its own session
 ticketrail folder session "Billing" off               # on | off | reset (forget the conversation)
+ticketrail folder fresh "Billing" on                  # on | off: reset the session after each card
 ticketrail folder model "Billing" sonnet              # its session's model; default: the one set in Claude Code
 ticketrail folders                                    # list, with card counts
 ```
@@ -1270,8 +1293,8 @@ symlink to somewhere else is shown but cannot be edited or deleted from here. Pe
 The server starts a Claude Code session for a board when a card waits in Plan or Implement that no other session
 takes: cards without a folder, and cards in folders without their own session. It is run like a folder's own session
 (`claude -p … --resume`, claiming with `next --folder main-session`), with the same careful permissions at first.
-Its settings are the `main` entry in `.ticketrail/folders.json`; `ticketrail folder session main-session off` and
-`folder model main-session <name>` change them from the CLI.
+Its settings are the `main` entry in `.ticketrail/folders.json`; `ticketrail folder session main-session off`,
+`folder fresh main-session on` and `folder model main-session <name>` change them from the CLI.
 
 - **Holds.** A queued card with `hold` set is not taken by the main session, but by any other worker: `update` (it waited
   before the first start on this machine, noted in `.runtime/main-session-admitted`), `remote` (written by a request that is
@@ -1279,6 +1302,9 @@ Its settings are the `main` entry in `.ticketrail/folders.json`; `ticketrail fol
 - **Terminal workers go first.** `next` and `wait` outside a session the board started note in `.runtime/terminals/` which
   cards that worker takes and until when it counts as there: 45 s after its last heartbeat, 60 s between cards, 10
   minutes without a sign of life on a card.
+- **Reset after each card** (`freshSession`, also for folders). `next` gives a run no second card, the run ends, and the
+  board clears the session id and starts the next card with `--session-id` instead of `--resume`. A card whose run was
+  cut off, or ended while a question was open, notes its session in `continues` and goes on in it.
 - **Several servers.** Only one server runs a board's sessions; it holds `.runtime/sessions-owner.json`. Another one shows
   them, and takes over once the first is gone.
 
@@ -1468,6 +1494,7 @@ relate <id> <other>...                   link cards as context  (unrelate to rem
 folders                                  the board's folders as JSON
 folder add "name" [--color] [--own-session]   create a folder  (rename, color, remove)
 folder model <folder> <name>|default     the model of a folder's own session
+folder fresh <folder> on|off             reset the session after each card, or let it remember them
 folder session <folder> on|off|reset     run a folder in its own session, stop that, or start it fresh
 file <id> <folder|none>                  put a card in a folder, or take it out
 agents                                   the project's agents (.claude/agents) as JSON

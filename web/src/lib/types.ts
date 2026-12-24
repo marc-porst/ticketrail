@@ -46,6 +46,7 @@ export {
   MODEL_ALIASES,
   effectiveFolder,
   folderWorkerName,
+  claimOrder,
   laneOrder,
   mayClaim,
   normalizeFolders,

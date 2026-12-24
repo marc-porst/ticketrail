@@ -1,5 +1,5 @@
 import type { Api } from './api.ts';
-import { contextNameFrom, isContextName, sameName, type FolderMemory, type MemoryRun, type SessionEntry } from './types.ts';
+import { MAIN_SESSION, contextNameFrom, isContextName, sameName, type Folder, type FolderMemory, type MemoryRun, type SessionEntry } from './types.ts';
 
 /** What the memory view shows, as Markdown for a context file. */
 
@@ -9,7 +9,7 @@ export const cardName = (run: MemoryRun) => `${run.card.number ? `#${run.card.nu
 const facts = (run: MemoryRun) => [run.mode && (run.mode === 'plan' ? 'Plan' : 'Implement'), run.at?.slice(0, 10)].filter(Boolean).join(', ');
 
 /** Why there is nothing, or less than usual, to show. */
-export const MEMORY_NOTICE: Record<Exclude<FolderMemory['status'], 'ready'>, string> = {
+const MEMORY_NOTICE: Record<Exclude<FolderMemory['status'], 'ready'>, string> = {
   off: 'This folder has no session of its own, so nothing is remembered for it. Turn on “Own session” under Folders to give it one.',
   none: 'Nothing remembered yet. The session begins with the first card in this folder.',
   gone: 'Claude Code has removed this session, as it does with old ones. The next card starts a new one that remembers nothing.',
@@ -17,12 +17,21 @@ export const MEMORY_NOTICE: Record<Exclude<FolderMemory['status'], 'ready'>, str
 };
 
 /** The same for the main session. */
-export const MAIN_MEMORY_NOTICE: typeof MEMORY_NOTICE = {
+const MAIN_MEMORY_NOTICE: typeof MEMORY_NOTICE = {
   ...MEMORY_NOTICE,
   off: 'The main session is switched off. What it remembers is kept for when you switch it on again.',
   none: 'Nothing remembered yet. The session begins with the first card.',
   foreign: 'The session noted here was started in another project, so it is not shown. Reset the session to start a new one.',
 };
+
+/** What to say instead of a memory, for this folder or the main session. */
+export function memoryNotice(folder: Pick<Folder, 'id' | 'freshSession'>, status: Exclude<FolderMemory['status'], 'ready'>): string {
+  // between two cards there is no session, and that is as it should be
+  if (folder.freshSession && (status === 'none' || status === 'gone')) {
+    return 'This session is reset after each card, so nothing is remembered between cards. While Claude works a card, you see here what it knows.';
+  }
+  return (folder.id === MAIN_SESSION ? MAIN_MEMORY_NOTICE : MEMORY_NOTICE)[status];
+}
 
 function onceEach(runs: readonly MemoryRun[]): MemoryRun[] {
   const seen = new Set<string>();

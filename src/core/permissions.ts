@@ -194,7 +194,7 @@ function suggestedRules(suggestions: unknown): PermissionRule[] {
  */
 export function grantsFor(
   prompt: { tool: string; suggestions: unknown },
-  where: { root: string; folder: { name: string; rules: FolderRules; main?: boolean } | null },
+  where: { root: string; folder: { name: string; rules: FolderRules; main?: boolean; fresh?: boolean } | null },
 ): Grant[] {
   if (!Array.isArray(prompt.suggestions) || !prompt.suggestions.length) return [];
   const { tool } = prompt;
@@ -232,7 +232,7 @@ export function grantsFor(
   const grants: Grant[] = [];
   for (const scope of where.folder ? (['session', 'folder'] as const) : (['session'] as const)) {
     for (const set of sets) {
-      const until = scope === 'folder' ? where.folder!.main ? 'For every card the main session works, until you remove it under Sessions.' : `For every card in ${where.folder!.name}, until you remove it under Folders.` : where.folder ? 'Until you reset the session.' : 'Until this session ends.';
+      const until = scope === 'folder' ? where.folder!.main ? 'For every card the main session works, until you remove it under Sessions.' : `For every card in ${where.folder!.name}, until you remove it under Folders.` : where.folder?.fresh ? 'Only for this card: the session is reset after it.' : where.folder ? 'Until you reset the session.' : 'Until this session ends.';
       grants.push({
         scope,
         rules: set.rules,

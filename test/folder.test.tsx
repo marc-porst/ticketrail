@@ -35,6 +35,7 @@ const folder = (id: string, order: string): Folder => ({
   createdAt: '',
   ownSession: false,
   sessionId: null,
+  freshSession: false,
   model: null,
   permissionMode: 'default',
   rules: { allow: [], ask: [], deny: [] },

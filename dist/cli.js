@@ -320,7 +320,8 @@ function normalizeTask(raw, fallbackId) {
     cancelRequested: raw?.cancelRequested === true,
     archived: raw?.archived === true,
     // only means something while the card waits in a queue
-    hold: (raw?.column === "plan" || raw?.column === "implement") && HOLDS.includes(raw?.hold) ? raw.hold : null
+    hold: (raw?.column === "plan" || raw?.column === "implement") && HOLDS.includes(raw?.hold) ? raw.hold : null,
+    continues: typeof raw?.continues === "string" ? raw.continues : null
   };
 }
 function normalizeOptions(values) {
@@ -414,6 +415,10 @@ function stopMessage(task, after, upTo2) {
   if (!last || last.choices?.length || !STOP_WORDS.test(last.text)) return null;
   const answer2 = task.messages.some((m) => m.answeredBy === last.id);
   return isHeld(task) || answer2 ? last : null;
+}
+function workedSince(task, by, since) {
+  if (task.claimedBy !== by.worker && !(by.session && task.session?.id === by.session)) return false;
+  return (task.startedAt ?? "") >= since || (task.finishedAt ?? "") >= since || task.activity.some((a) => a.kind === "error" && a.at >= since);
 }
 function needsUser(task) {
   return Boolean(task.waiting) || pendingQuestion(task) !== null;
@@ -1126,7 +1131,7 @@ function grantsFor(prompt, where) {
   const grants = [];
   for (const scope of where.folder ? ["session", "folder"] : ["session"]) {
     for (const set of sets) {
-      const until = scope === "folder" ? where.folder.main ? "For every card the main session works, until you remove it under Sessions." : `For every card in ${where.folder.name}, until you remove it under Folders.` : where.folder ? "Until you reset the session." : "Until this session ends.";
+      const until = scope === "folder" ? where.folder.main ? "For every card the main session works, until you remove it under Sessions." : `For every card in ${where.folder.name}, until you remove it under Folders.` : where.folder?.fresh ? "Only for this card: the session is reset after it." : where.folder ? "Until you reset the session." : "Until this session ends.";
       grants.push({
         scope,
         rules: set.rules,
@@ -1176,6 +1181,7 @@ function normalizeFolders(raw) {
       createdAt: typeof f?.createdAt === "string" ? f.createdAt : (/* @__PURE__ */ new Date(0)).toISOString(),
       ownSession: f?.ownSession === true,
       sessionId: typeof f?.sessionId === "string" && UUID2.test(f.sessionId) ? f.sessionId : null,
+      freshSession: f?.freshSession === true,
       model: readFolderModel(f?.model) ?? null,
       permissionMode: isFolderPermissionMode(f?.permissionMode) ? f.permissionMode : "default",
       rules: normalizeRules(f?.rules),
@@ -1205,6 +1211,9 @@ function laneOrder(tasks, folders) {
     if (a.order !== b.order) return a.order < b.order ? -1 : 1;
     return a.number - b.number;
   });
+}
+function claimOrder(tasks, folders) {
+  return ["implement", "plan"].flatMap((column) => laneOrder(tasks.filter((t) => t.column === column), folders));
 }
 function mayClaim(task, folders, who) {
   const folder = effectiveFolder(task, folders);
@@ -2134,6 +2143,10 @@ var Store = class _Store {
   holdStopped(id) {
     this.update(id, (t) => QUEUE_COLUMNS.includes(t.column) ? void (t.hold = "stopped") : false);
   }
+  /** The run on this card ended before the card did: note the session, so the work can go on in it. */
+  noteContinues(id, session) {
+    this.update(id, (t) => QUEUE_COLUMNS.includes(t.column) || isHeld(t) ? void (t.continues = session) : false);
+  }
   /** Let the main session take cards that are on hold: these, or every one. Returns how many. */
   release(ids) {
     return withLock(this.paths.boardLock, () => {
@@ -2232,7 +2245,8 @@ var Store = class _Store {
         finishedAt: null,
         cancelRequested: false,
         archived: false,
-        hold: null
+        hold: null,
+        continues: null
       };
       return this.save(task);
     });
@@ -2284,6 +2298,7 @@ var Store = class _Store {
     task.order = between ? orderBetween(between.before, between.after) : orderFirst(siblings);
     if (leaving === target) return;
     task.hold = null;
+    task.continues = null;
     if (leaving === "in-progress") task.cancelRequested = true;
     if (target !== "in-progress" && target !== "user-input") this.endSession(task);
     if (target !== "user-input") task.returnColumn = null;
@@ -2355,6 +2370,7 @@ var Store = class _Store {
         createdAt: now(),
         ownSession: readOwnSession(input.ownSession) ?? false,
         sessionId: null,
+        freshSession: false,
         model: null,
         permissionMode: "default",
         rules: defaultRules(),
@@ -2394,6 +2410,10 @@ var Store = class _Store {
         const own = readOwnSession(changes.ownSession);
         if (own === void 0) throw refuse(400, '"ownSession" must be true or false.');
         folder.ownSession = own;
+      }
+      if (changes.freshSession !== void 0) {
+        if (typeof changes.freshSession !== "boolean") throw refuse(400, '"freshSession" must be true or false.');
+        folder.freshSession = changes.freshSession;
       }
       if (changes.permissionMode !== void 0) {
         if (!isFolderPermissionMode(changes.permissionMode)) {
@@ -2818,6 +2838,7 @@ var Store = class _Store {
         task.finishedAt = null;
         task.cancelRequested = false;
         task.claimedBy = worker;
+        task.continues = null;
         const from2 = this.session ? sizeOf(this.session.transcript) : null;
         if (this.session && from2 !== null) {
           task.session = { ...this.session, from: from2, to: null, run: makeId("r"), startedAt: task.startedAt, saved: false };
@@ -2847,6 +2868,7 @@ var Store = class _Store {
       task.order = orderFirst(this.column("planned").filter((t) => t.id !== id).map((t) => t.order));
       task.finishedAt = now();
       this.endSession(task);
+      task.continues = null;
       task.activity.push(this.status("Plan ready for review."));
     });
   }
@@ -2863,6 +2885,7 @@ var Store = class _Store {
       task.order = orderFirst(this.column("done").filter((t) => t.id !== id).map((t) => t.order));
       task.finishedAt = now();
       this.endSession(task);
+      task.continues = null;
       task.activity.push(this.status("Done."));
     });
   }
@@ -2906,6 +2929,7 @@ ${reason}`, "claude", true);
       t.returnColumn = t.mode === "plan" ? "plan" : "implement";
       t.column = "user-input";
       this.endSession(t);
+      t.continues = null;
       t.activity.push(this.status(reason, "error"));
     });
   }
@@ -5121,14 +5145,20 @@ var POLL_MS2 = 15e3;
 var RETRY_MS2 = 3e4;
 var BACKOFF_MS = 5 * 6e4;
 var STOP_GRACE_MS2 = 1e4;
+var CUT_OFF = "You were cut off in the middle of a card, or its answer came after you had stopped. The card is queued again: claim it with the command above before you go on with it, then carry on from where you were.";
 function folderPrompt(folder, cli) {
   const next = `${cli} next --folder ${folder.id}`;
   const main2 = folder.id === MAIN_SESSION;
   return [
     main2 ? "You are the main Claude session of this project's Ticketrail board. You work the cards without a folder and those in folders without their own session. The board started you; nobody is watching a terminal." : `You are the dedicated Claude session for the Ticketrail folder "${folder.name}". The board started you; nobody is watching a terminal.`,
     "Follow the `ticketrail` skill for how to work a card (plan vs implement, Investigation and Question types, attachments, related cards, agents, log, ask, done, fail).",
-    `Loop: run \`${next}\`. If it says "claimed", work that card to the end (finish with plan, done or fail), then run it again.`,
-    `When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start \`wait\`, do not poll: the board starts you again when ${main2 ? "the next card is waiting" : "this folder gets its next card"}.`,
+    ...folder.freshSession ? [
+      `Run \`${next}\` once. If it says "claimed", work that card to the end (finish with plan, done or fail), then end your turn with one line saying what you finished. Do not run it again, do not wait, do not poll: every card gets a new session, and the board starts it.`,
+      'If it says "none", end your turn at once.'
+    ] : [
+      `Loop: run \`${next}\`. If it says "claimed", work that card to the end (finish with plan, done or fail), then run it again.`,
+      `When it says "none", stop: end your turn with one line saying what you finished. Do not wait, do not start \`wait\`, do not poll: the board starts you again when ${main2 ? "the next card is waiting" : "this folder gets its next card"}.`
+    ],
     `Only ever claim with exactly \`--folder ${folder.id}\`. Never run next or wait without it.`,
     `Run every ticketrail command as a Bash call of its own, starting with \`${cli}\` and never chained with && or pipes: those run without asking, while anything else waits for the user to approve it on the card. Pass plan and summary text with --text "..." rather than through a temporary file.`,
     'For anything that is the user\'s decision, use `ticketrail ask <id> "..." --option ... --wait` so it shows on the card; never AskUserQuestion or plan mode.'
@@ -5185,6 +5215,7 @@ var FolderRunner = class {
   }
   look() {
     this.stopPulled();
+    this.takeUpAnswered();
     let folders;
     let tasks;
     try {
@@ -5210,7 +5241,7 @@ var FolderRunner = class {
         continue;
       }
       if (this.backingOff(folder.id)) continue;
-      this.launch(folder);
+      this.launch(folder, claimOrder(mine, folders)[0]);
     }
     if (JSON.stringify([...this.waits]) !== before) this.changed();
   }
@@ -5248,6 +5279,15 @@ var FolderRunner = class {
         if (latest?.column === "backlog") this.stop(id);
       } catch {
       }
+    }
+  }
+  /** An answer that came after the run that asked had ended: nobody is on that card, so it is queued again. */
+  takeUpAnswered() {
+    try {
+      for (const task of this.store.list()) {
+        if (task.column === "in-progress" && task.continues) this.requeue(task, "Claude had stopped waiting for the answer.", task.continues);
+      }
+    } catch {
     }
   }
   /** Stop a folder's session. Its card goes back to the lane it came from. */
@@ -5293,24 +5333,26 @@ var FolderRunner = class {
     const wait = error.failures >= 2 ? this.options.backoffMs ?? BACKOFF_MS : this.options.retryMs ?? RETRY_MS2;
     return Date.now() - Date.parse(error.at) < wait;
   }
-  launch(folder) {
+  /** `first`: the card it will claim. */
+  launch(folder, first) {
     const claude = findClaude(this.options.claudeBin);
     if (!claude) {
       this.fault(folder.id, NO_CLAUDE, folder.model);
       return;
     }
-    let sessionId = folder.sessionId;
+    let sessionId = folder.freshSession ? first.continues : folder.sessionId;
     const resume = Boolean(sessionId && findTranscript(sessionId));
     let rights = folder;
-    if (!resume) {
-      sessionId = randomUUID();
+    if (!resume) sessionId = randomUUID();
+    if (sessionId !== folder.sessionId) {
       rights = this.store.updateFolder(folder.id, { sessionId });
     }
     const cli = this.options.cli ?? cliCommand(this.store.root);
     const model = folder.model ?? (resume ? configuredModel(this.store.root) : null);
     const args = [
       "-p",
-      folderPrompt(folder, cli),
+      folderPrompt(folder, cli) + (resume && first.continues === sessionId ? `
+${CUT_OFF}` : ""),
       resume ? "--resume" : "--session-id",
       sessionId,
       ...model ? ["--model", model] : [],
@@ -5341,6 +5383,7 @@ var FolderRunner = class {
     } catch {
       log = null;
     }
+    const startedAt = (/* @__PURE__ */ new Date()).toISOString();
     const spawn4 = this.options.spawn ?? nodeSpawn2;
     let child;
     try {
@@ -5348,7 +5391,7 @@ var FolderRunner = class {
         cwd: this.store.root,
         // no stdin: `claude -p` otherwise waits for piped input
         stdio: ["ignore", log ?? "ignore", "pipe"],
-        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights) }
+        env: { ...process.env, TICKETRAIL_FOLDER_SESSION: folder.id, TICKETRAIL_FOLDER_RIGHTS: rightsKey(rights), TICKETRAIL_FOLDER_RUN: startedAt }
       });
     } catch (err) {
       if (log !== null) fs20.closeSync(log);
@@ -5359,7 +5402,7 @@ var FolderRunner = class {
       child,
       sessionId,
       worker: folderWorkerName(folder),
-      startedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      startedAt,
       rights: rightsKey(rights),
       model: folder.model,
       log: log === null ? null : { file: logFile, from: from2 },
@@ -5393,9 +5436,14 @@ var FolderRunner = class {
   /** Tidy up after a run: cards it left In Progress, and the folder's error state. */
   finished(folder, run3, code, error) {
     let reason = error?.message ?? (code === 0 ? null : failureOf(run3.log, run3.model)) ?? lastLine(run3.stderr) ?? `Claude Code exited with code ${code}.`;
+    let cutOff = false;
     for (const task of this.held(folder.id, run3)) {
-      if (run3.stopped || this.closed) {
-        this.requeue(task, run3.stopped && !this.closed ? `${sessionLabel(folder)} was stopped.` : "The board stopped while this card was being worked.");
+      if (task.column === "user-input") {
+        cutOff = true;
+        this.noteContinues(task, run3.sessionId);
+      } else if (run3.stopped || this.closed) {
+        cutOff = true;
+        this.requeue(task, run3.stopped && !this.closed ? `${sessionLabel(folder)} was stopped.` : "The board stopped while this card was being worked.", run3.sessionId);
         if (folder.id === MAIN_SESSION && run3.stopped && !this.closed) this.hold(task);
       } else {
         try {
@@ -5404,6 +5452,7 @@ var FolderRunner = class {
         }
       }
     }
+    if (!cutOff) this.resetAfterCard(folder.id, run3);
     let ok = run3.stopped || this.closed || code === 0 && !error;
     if (ok && !run3.stopped && !this.closed && !this.rightsChanged(folder.id, run3) && !this.claimedSince(folder.id, run3) && this.hasWork(folder.id)) {
       ok = false;
@@ -5414,11 +5463,21 @@ var FolderRunner = class {
     this.changed();
     if (!this.closed) this.tick();
   }
-  /** Cards of this folder still In Progress in this run's session. */
+  /** The card's run is over: with `freshSession` its session goes with it, unless another one took its place. */
+  resetAfterCard(folderId, run3) {
+    try {
+      const folder = this.store.sessionFolder(folderId);
+      if (folder?.freshSession && folder.sessionId === run3.sessionId && this.claimedSince(folderId, run3)) {
+        this.store.updateFolder(folderId, { resetSession: true });
+      }
+    } catch {
+    }
+  }
+  /** Cards of this folder still In Progress in this run's session, or waiting there for an answer. */
   held(folderId, run3) {
     try {
       return this.store.list().filter(
-        (t) => t.column === "in-progress" && (folderId === MAIN_SESSION || t.folder === folderId) && (t.session ? t.session.id === run3.sessionId : t.claimedBy === run3.worker)
+        (t) => isHeld(t) && (folderId === MAIN_SESSION || t.folder === folderId) && (t.session ? t.session.id === run3.sessionId : t.claimedBy === run3.worker)
       );
     } catch {
       return [];
@@ -5433,10 +5492,10 @@ var FolderRunner = class {
       return false;
     }
   }
-  /** Did this run claim any card? A claim stamps startedAt and the worker name on it. */
+  /** Did this run claim or finish any card? */
   claimedSince(folderId, run3) {
     try {
-      return this.store.list().some((t) => (folderId === MAIN_SESSION || t.folder === folderId) && t.claimedBy === run3.worker && t.startedAt !== null && t.startedAt >= run3.startedAt);
+      return this.store.list().some((t) => (folderId === MAIN_SESSION || t.folder === folderId) && workedSince(t, { worker: run3.worker, session: run3.sessionId }, run3.startedAt));
     } catch {
       return true;
     }
@@ -5447,12 +5506,21 @@ var FolderRunner = class {
     } catch {
     }
   }
-  requeue(task, why) {
+  noteContinues(task, session) {
+    try {
+      this.store.noteContinues(task.id, session);
+    } catch {
+    }
+  }
+  /** Back to its lane. `session`: the one that was on it, for going on where it stopped. */
+  requeue(task, why, session) {
     try {
       this.store.move(task.id, task.mode === "plan" ? "plan" : "implement");
       this.store.activity(task.id, `${why} The card went back to ${task.mode === "plan" ? "Plan" : "Implement"}.`);
     } catch {
+      return;
     }
+    this.noteContinues(task, session);
   }
   /** On start: a card a folder session held when the last server stopped has nobody working it now. */
   recover() {
@@ -5465,7 +5533,10 @@ var FolderRunner = class {
     for (const folder of folders) {
       if (!folder.sessionId || this.runs.has(folder.id)) continue;
       const held = this.held(folder.id, { sessionId: folder.sessionId, worker: folderWorkerName(folder) });
-      for (const task of held) this.requeue(task, "The board restarted while this card was being worked.");
+      for (const task of held) {
+        if (task.column === "user-input") this.noteContinues(task, folder.sessionId);
+        else this.requeue(task, "The board restarted while this card was being worked.", folder.sessionId);
+      }
     }
   }
   fault(id, message, model) {
@@ -7231,6 +7302,7 @@ function forWorker(store, task) {
     cancelRequested: _cancelRequested,
     archived: _archived,
     hold: _hold,
+    continues: _continues,
     model: _model,
     createdAt: _createdAt,
     updatedAt: _updatedAt,
@@ -7479,7 +7551,7 @@ function foldersCommand(store) {
 }
 function folderCommand(store, args, positional) {
   const [action, ref, ...rest] = positional;
-  const usage = 'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | session <folder> on|off|reset | model <folder> <name>|default | remove <folder>';
+  const usage = 'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | session <folder> on|off|reset | fresh <folder> on|off | model <folder> <name>|default | remove <folder>';
   const resolve = () => {
     const found = ref === MAIN_SESSION ? store.main() : ref ? store.findFolder(ref) : null;
     if (!found) throw new Error(ref ? `No folder "${ref}"` : usage);
@@ -7512,6 +7584,14 @@ function folderCommand(store, args, positional) {
       if (state === "reset") return console.log(`folder "${folder.name}": its next session starts fresh`);
       if (folder.id === MAIN_SESSION) return console.log(folder.ownSession ? "the main session is on: queued cards start by themselves" : "the main session is off: cards wait for /ticketrail-work");
       return console.log(`folder "${folder.name}" ${folder.ownSession ? "now runs in its own session" : "is worked by any worker again"}`);
+    }
+    case "fresh": {
+      const [state] = rest;
+      if (state !== "on" && state !== "off") throw new Error(usage);
+      const folder = store.updateFolder(resolve().id, { freshSession: state === "on" });
+      const who = folder.id === MAIN_SESSION ? "the main session" : `folder "${folder.name}": its own session`;
+      const later = folder.ownSession ? "" : folder.id === MAIN_SESSION ? " (it is switched off now)" : " (once it has one: ticketrail folder session)";
+      return console.log(`${who} ${folder.freshSession ? "is reset after each card" : "remembers its cards"}${later}`);
     }
     case "model": {
       const [model] = rest;
@@ -7767,7 +7847,7 @@ async function permissionOnBoard(store, card, input, timeoutMs2) {
   const folder = rightsOwner(store, card, input.session_id);
   const grants = grantsFor(
     { tool: name2, suggestions: input.permission_suggestions },
-    { root: store.root, folder: folder && { name: folder.name, rules: folder.rules, main: folder.id === MAIN_SESSION } }
+    { root: store.root, folder: folder && { name: folder.name, rules: folder.rules, main: folder.id === MAIN_SESSION, fresh: folder.freshSession } }
   );
   const { messages } = store.askAll(
     card.id,
@@ -8035,10 +8115,17 @@ async function waitCommand(store, args) {
   if (ready && "updated" in ready) return printJson({ status: "updated", note: UPDATED_NOTE });
   printJson(ready ? { status: "ready", ...ready } : { status: "timeout" });
 }
+function workedACard(store, spec) {
+  const since = envVar("FOLDER_RUN");
+  if (!since) return false;
+  const by = { worker: spec.name, session: store.session?.id ?? null };
+  return store.list().some((t) => workedSince(t, by, since));
+}
 function switchedOff(store, spec) {
   if (!spec.folder || envVar("FOLDER_SESSION") !== spec.folder.id) return false;
   const folder = store.sessionFolder(spec.folder.id);
   if (!folder?.ownSession) return true;
+  if (folder.freshSession && workedACard(store, spec)) return true;
   const rights = envVar("FOLDER_RIGHTS");
   return rights !== void 0 && rights !== rightsKey(folder);
 }
@@ -8109,7 +8196,7 @@ async function nextCommand(store, args) {
     ...folder ? { folderName: folder.name } : {},
     ...spec.folder ? {
       folderSession: { id: spec.folder.id, name: spec.folder.name },
-      folderSessionNote: spec.folder.id === MAIN_SESSION ? "This is the board's main session: it takes the cards without a folder and those in folders without their own session. Its earlier cards are in your context. Keep claiming with the same --folder flag." : `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; cards from other folders never come here. Keep claiming with the same --folder flag.`
+      folderSessionNote: spec.folder.freshSession ? "This session is for this card alone: it is reset afterwards, and earlier cards are not in your context. What the card, its chat, the related cards and the context files say is all there is. When the card is finished, end your turn; do not run next again." : spec.folder.id === MAIN_SESSION ? "This is the board's main session: it takes the cards without a folder and those in folders without their own session. Its earlier cards are in your context. Keep claiming with the same --folder flag." : `This session belongs to the folder "${spec.folder.name}" alone. Its earlier cards are in your context; cards from other folders never come here. Keep claiming with the same --folder flag.`
     } : {},
     ...task.attachments.length ? { attachmentNote: `This card has ${task.attachments.length} file(s). Read each attachments[].path before you start.` } : {},
     ...related.length ? {
@@ -8313,7 +8400,7 @@ Everyday:
   relate <id> <other>...                   link cards whose context Claude reads with this one
   unrelate <id> <other>...                 remove those links
   folders                                  the board's folders as JSON (optional grouping)
-  folder add "name" [--color] [--own-session]   create a folder  (also: rename, color, session, model, remove)
+  folder add "name" [--color] [--own-session]   create a folder  (also: rename, color, session, fresh, model, remove)
   file <id> <folder|none>                  put a card in a folder, or take it out
   agents                                   the project's agents (.claude/agents) as JSON
   assign <id> <agent|none>                 hand a card to an agent; the worker delegates it

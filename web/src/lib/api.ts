@@ -157,6 +157,7 @@ export function apiFor(projectId: string) {
       before: string | null;
       after: string | null;
       ownSession: boolean;
+      freshSession: boolean;
       permissionMode: FolderPermissionMode;
       model: string | null;
       resetSession: boolean;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Api } from '../lib/api.ts';
 import { edgesOf } from '../lib/graph.ts';
-import { MAIN_MEMORY_NOTICE, MEMORY_NOTICE, cardName, remembered } from '../lib/memoryText.ts';
+import { cardName, memoryNotice, remembered } from '../lib/memoryText.ts';
 import { LARGE_SESSION, MEDIUM_SESSION, HOLD_REASON, folderRows, mainRow, onHold, otherSessions, runningCount, tokensShort, type FolderRow, type OtherSession } from '../lib/sessions.ts';
 import { FOLDER_TONE, cx, relativeTime } from '../lib/ui.ts';
 import { useFolderMemory } from '../lib/useFolderMemory.ts';
@@ -11,6 +11,7 @@ import { FolderIcon } from './FolderGroup.tsx';
 import type { FolderChanges } from './FoldersModal.tsx';
 import { FolderModel } from './FolderModel.tsx';
 import { FolderRights } from './FolderRights.tsx';
+import { FreshSession } from './FreshSession.tsx';
 import { LinksMap } from './LinksMap.tsx';
 import { Markdown } from './Markdown.tsx';
 import { SaveMemory, type Passage } from './SaveMemory.tsx';
@@ -145,7 +146,11 @@ export function SessionsModal({
       onOpenMemory={onOpenMemory && (() => onOpenMemory(row.folder.id))}
       onOpenCard={setOpenCard}
       settings={
-        row.folder.id === MAIN_SESSION && (
+        row.folder.id !== MAIN_SESSION ? (
+          <div className="border-t border-white/[0.06] pt-3 text-[11.5px] text-zinc-500">
+            <FreshSession folder={row.folder} running={isLive(row)} onUpdate={(changes) => onUpdateFolder(row.folder.id, changes)} />
+          </div>
+        ) : (
           <MainSettings
             row={row}
             tasks={tasks}
@@ -268,6 +273,9 @@ export function SessionsModal({
                         <span className="text-zinc-500">
                           Own session is on, it starts with the first card{next.length > 0 && ` · ${next.length} waiting`}
                         </span>
+                        <div className="w-full text-[11.5px]">
+                          <FreshSession folder={folder} running={false} onUpdate={(changes) => onUpdateFolder(folder.id, changes)} />
+                        </div>
                       </li>
                     ))}
                   </ul>
@@ -365,6 +373,7 @@ function FolderPanel({
           {row.isDefault && row.model && ' (default)'}
           {!row.model && 'Model set in Claude Code'}
         </p>
+        {folder.freshSession && <p className="-mt-2 mb-3 text-[12px] text-zinc-400">Starts fresh for each card</p>}
         <Pill state={state}>{state === 'idle' && idleSince ? `idle · ${relativeTime(idleSince)}` : undefined}</Pill>
 
         {tokens != null && <Meter tokens={tokens} />}
@@ -420,7 +429,7 @@ function FolderPanel({
                 </button>
               )}
             </div>
-            {tokens != null && tokens >= LARGE_SESSION && (
+            {tokens != null && tokens >= LARGE_SESSION && !folder.freshSession && (
               <p className="mt-3.5 rounded-lg bg-amber-400/[0.08] px-3 py-2 text-[12px] leading-[1.45] text-amber-200">
                 <span className="font-semibold">Reset could pay off.</span> This session is large
                 {bySummary.length
@@ -450,7 +459,9 @@ function FolderPanel({
                   ? 'Cards are waiting, but as many sessions run as may run at once. It starts when one of them ends.'
                   : row.next.length > 0
                     ? 'Starting with the next card in a moment.'
-                    : main
+                    : folder.freshSession
+                      ? 'Nothing to do. The next card starts by itself, in a new session.'
+                      : main
                       ? 'Nothing to do. It starts by itself when a card is in Plan or Implement.'
                       : 'Nothing to do. The next card in this folder continues this session.'}
           </p>
@@ -534,6 +545,7 @@ function MainSettings({
             )}
             {!folder.ownSession && now && <span>Claude finishes #{now.number} first.</span>}
           </div>
+          <FreshSession folder={folder} running={running} onUpdate={onUpdate} />
           <FolderModel folder={folder} tasks={tasks} running={running} onUpdate={onUpdate} />
           <FolderRights folder={folder} running={running} onUpdate={onUpdate} />
         </>
@@ -810,7 +822,7 @@ function Knows({
                 </button>
               </>
             ) : memory ? (
-              (folder.id === MAIN_SESSION ? MAIN_MEMORY_NOTICE : MEMORY_NOTICE)[memory.status as Exclude<FolderMemory['status'], 'ready'>]
+              memoryNotice(folder, memory.status as Exclude<FolderMemory['status'], 'ready'>)
             ) : problem ? (
               'The memory could not be read.'
             ) : (

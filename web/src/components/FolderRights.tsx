@@ -98,7 +98,7 @@ export function FolderRights({
           {sessionRules.length > 0 && (
             <Rules
               title="Allowed for this session"
-              hint="until you reset it"
+              hint={folder.freshSession ? 'until the card is finished' : 'until you reset it'}
               tone="text-emerald-300"
               rules={sessionRules}
               onRemove={(rule) => void onUpdate({ removeRule: { list: 'session', rule } })}
