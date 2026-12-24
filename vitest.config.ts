@@ -1,6 +1,9 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
+// run from a session the board started, the tests must not take themselves for that session
+for (const name of ['TICKETRAIL_FOLDER_SESSION', 'TICKETRAIL_FOLDER_RIGHTS']) delete process.env[name];
+
 export default defineConfig({
   plugins: [react()],
   test: {
