@@ -65,7 +65,7 @@ export function ProjectPicker({
           <ul className="max-h-[60vh] overflow-y-auto py-1">
             {projects.map((project) => {
               const active = project.id === current?.id;
-              const worker = hasWorker(project.workers, project.summary.inProgress);
+              const worker = project.mainSession || hasWorker(project.workers, project.summary.inProgress);
 
               return (
                 <li key={project.id}>
@@ -92,8 +92,8 @@ export function ProjectPicker({
                     {!project.missing && (
                       <span
                         className={cx('size-1.5 shrink-0 rounded-full', worker ? 'bg-emerald-400' : 'bg-red-500')}
-                        title={worker ? 'A worker is on this board' : 'No worker on this board'}
-                        aria-label={worker ? 'worker running' : 'no worker'}
+                        title={project.mainSession ? 'Claude starts by itself on this board' : worker ? 'A worker is on this board' : 'No worker on this board'}
+                        aria-label={project.mainSession ? 'starts by itself' : worker ? 'worker running' : 'no worker'}
                       />
                     )}
                     <ProjectStatus summary={project.summary} />

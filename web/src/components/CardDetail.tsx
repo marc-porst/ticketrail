@@ -69,9 +69,12 @@ export function CardDetail({
   onManageAgents,
   workers = [],
   embedded = false,
+  hold = null,
 }: {
   task: Task;
   projectId: string;
+  /** Why the main session does not start this queued card by itself. `onStart` is left out on another computer. */
+  hold?: { reason: string; onStart?: () => void } | null;
   onClose: () => void;
   onPatch: (
     changes: Partial<{
@@ -219,6 +222,20 @@ export function CardDetail({
               )}
             </div>
           </div>
+
+          {hold && (
+            <div role="status" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-amber-400/[0.08] px-3 py-2 text-[12px] leading-relaxed text-amber-200">
+              <p className="min-w-0 flex-1 basis-60">
+                <span className="font-medium">On hold.</span> {hold.reason}
+                {!hold.onStart && ' Start it from a browser on the computer that runs the board.'}
+              </p>
+              {hold.onStart && (
+                <button onClick={hold.onStart} className="pk-press shrink-0 rounded-md bg-amber-500/80 px-2.5 py-1 text-[11.5px] font-medium text-amber-950 hover:bg-amber-400">
+                  Start now
+                </button>
+              )}
+            </div>
+          )}
 
           {/* The card's properties as one even grid: a label over each value.
               Type, agent and worker are fixed while Claude works the card. */}
@@ -1208,8 +1225,17 @@ function Conversation({
         )}
         {chat?.unattended && (
           <p className="mb-2 text-[11.5px] text-amber-300">
-            The card is queued, but no worker is running. Start <code>/ticketrail-work</code> in Claude Code, or give the
-            card's folder its own session.
+            {task.worker ? (
+              <>
+                The card waits for the worker {task.worker}, which is not running. Start it with <code>/ticketrail-work {task.worker}</code>, or set
+                Worker to Any.
+              </>
+            ) : (
+              <>
+                The card is queued, but nobody takes it: the main session is switched off. Switch it on under Settings, or start{' '}
+                <code>/ticketrail-work</code> in Claude Code.
+              </>
+            )}
           </p>
         )}
         <ChatComposer

@@ -15,6 +15,7 @@ export function ColumnView({
   backlinks,
   folders = [],
   folderSessions = [],
+  held,
   collapsed,
   overFolderId = null,
   compact = false,
@@ -34,6 +35,8 @@ export function ColumnView({
   backlinks?: Map<string, number>;
   /** The board's folders. With none, the lane is a flat list exactly as before. */
   folders?: Folder[];
+  /** Cards the main session waits with until the user starts them. */
+  held?: ReadonlySet<string>;
   /** Folder sessions the server runs, for the marker on own-session folders. */
   folderSessions?: FolderSessionState[];
   collapsed?: Collapsed;
@@ -70,6 +73,7 @@ export function ColumnView({
       key={task.id}
       task={task}
       folder={folders.find((f) => f.id === task.folder)}
+      held={held?.has(task.id)}
       onOpen={onOpen}
       onAnswer={onAnswer}
       insertBefore={overCardId === task.id && overZone === 'before'}

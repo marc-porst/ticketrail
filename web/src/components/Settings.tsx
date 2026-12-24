@@ -15,6 +15,8 @@ export function Settings({
   onKeepSessionsChange,
   chatReplies,
   onChatRepliesChange,
+  mainSession,
+  onMainSessionChange,
 }: {
   settings: NotificationSettings;
   onChange: (changes: Partial<NotificationSettings>) => void;
@@ -30,6 +32,9 @@ export function Settings({
   /** Claude answers chat messages directly. Board-wide, in config.json. */
   chatReplies?: boolean;
   onChatRepliesChange?: (on: boolean) => void;
+  /** The main session takes cards by itself. Board-wide, in folders.json. Left out where it cannot be changed: on another computer. */
+  mainSession?: boolean;
+  onMainSessionChange?: (on: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [permission, setPermission] = useState<Permission>(() => notificationPermission());
@@ -142,18 +147,26 @@ export function Settings({
             </>
           )}
 
-          {onKeepSessionsChange && (
+          {(onKeepSessionsChange || onMainSessionChange) && (
             <>
               <p className="border-t border-b border-[var(--color-line)] px-3 py-2 text-[10.5px] font-semibold tracking-wide text-zinc-500 uppercase">
                 Sessions
               </p>
               <div className="p-1.5">
-                <Toggle
+                {onMainSessionChange && (
+                  <Toggle
+                    label="Main session"
+                    hint="Claude starts by itself when a card is in Plan or Implement. Off: only folders with their own session do, other cards wait for /ticketrail-work in a terminal"
+                    checked={mainSession ?? true}
+                    onChange={onMainSessionChange}
+                  />
+                )}
+                {onKeepSessionsChange && <Toggle
                   label="Keep session history"
                   hint="Save every run's terminal output with its card, so it stays readable after Claude Code deletes its transcripts (30 days). Off: the Session tab only reads the live transcript"
                   checked={keepSessions ?? true}
                   onChange={onKeepSessionsChange}
-                />
+                />}
               </div>
             </>
           )}
@@ -177,7 +190,7 @@ export function Settings({
           <VoiceSettings />
 
           <p className="border-t border-[var(--color-line)] px-3 py-2 text-[10.5px] leading-relaxed text-zinc-600">
-            Alerts, sessions and chat are saved in <code className="rounded bg-black/40 px-1 text-zinc-500">.ticketrail/config.json</code>, so they
+            Alerts, sessions and chat are saved in <code className="rounded bg-black/40 px-1 text-zinc-500">.ticketrail/</code>, so they
             apply to this board everywhere.
           </p>
         </div>

@@ -271,18 +271,26 @@ function SpaceRow({
         </p>
       )}
 
-      {openStep && !project.missing && <NextStep path={project.path} added={showNextStep} />}
+      {openStep && !project.missing && <NextStep path={project.path} added={showNextStep} auto={project.mainSession ?? false} />}
     </li>
   );
 }
 
-/**
- * The one part of setting up a space the browser genuinely cannot do: a worker
- * needs a Claude Code session whose working directory is that project.
- */
-function NextStep({ path, added }: { path: string; added: boolean }) {
+/** How Claude gets to work in a space: by itself, or, with the main session switched off, from a terminal there. */
+function NextStep({ path, added, auto }: { path: string; added: boolean; auto: boolean }) {
   const [copied, setCopied] = useState(false);
   const command = `cd ${path} && claude`;
+
+  if (auto) {
+    return (
+      <div className="mt-2 ml-4.5 rounded-lg border border-[var(--color-line)] bg-black/25 px-3 py-2.5">
+        <p className="text-[11px] leading-relaxed text-zinc-500">
+          {added ? 'Added. ' : ''}Open this space and drag a card to Plan or Implement: Claude starts by itself, no terminal needed. Cards that were
+          already waiting there stay on hold until you start them.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="mt-2 ml-4.5 rounded-lg border border-[var(--color-line)] bg-black/25 px-3 py-2.5">

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Api } from '../lib/api.ts';
 import { edgesOf } from '../lib/graph.ts';
-import { MEMORY_NOTICE, cardName, remembered } from '../lib/memoryText.ts';
-import { LARGE_SESSION, MEDIUM_SESSION, folderRows, otherSessions, runningCount, tokensShort, type FolderRow, type OtherSession } from '../lib/sessions.ts';
+import { MAIN_MEMORY_NOTICE, MEMORY_NOTICE, cardName, remembered } from '../lib/memoryText.ts';
+import { LARGE_SESSION, MEDIUM_SESSION, HOLD_REASON, folderRows, mainRow, onHold, otherSessions, runningCount, tokensShort, type FolderRow, type OtherSession } from '../lib/sessions.ts';
 import { FOLDER_TONE, cx, relativeTime } from '../lib/ui.ts';
 import { useFolderMemory } from '../lib/useFolderMemory.ts';
-import { EXCERPT_TOKENS, modelLabel, needsUser, pendingQuestion, type Folder, type FolderMemory, type FolderSessionState, type Task } from '../lib/types.ts';
+import { EXCERPT_TOKENS, MAIN_SESSION, modelLabel, needsUser, pendingQuestion, type Folder, type FolderMemory, type FolderSessionState, type Task } from '../lib/types.ts';
 import { Elapsed, Rail, currentStep } from './Card.tsx';
 import { FolderIcon } from './FolderGroup.tsx';
 import type { FolderChanges } from './FoldersModal.tsx';
+import { FolderModel } from './FolderModel.tsx';
+import { FolderRights } from './FolderRights.tsx';
 import { LinksMap } from './LinksMap.tsx';
 import { Markdown } from './Markdown.tsx';
 import { SaveMemory, type Passage } from './SaveMemory.tsx';
@@ -32,6 +34,7 @@ export function SessionsModal({
   projectId,
   tasks: board,
   folders,
+  main,
   sessions,
   api,
   initialTab = 'sessions',
@@ -39,6 +42,8 @@ export function SessionsModal({
   onClose,
   renderCard,
   onUpdateFolder,
+  onStopSession,
+  onStartHeld,
   onOpenMemory,
   onOpenFolders,
   onCreate,
@@ -48,7 +53,9 @@ export function SessionsModal({
   projectId: string;
   tasks: Task[];
   folders: Folder[];
-  /** What the server reports about the folders' own sessions. */
+  /** The board's main session; left out by an older server. */
+  main?: Folder;
+  /** What the server reports about the sessions it runs. */
   sessions: FolderSessionState[];
   /** Null where the memory cannot be read: on another computer. */
   api: Api | null;
@@ -60,6 +67,9 @@ export function SessionsModal({
   renderCard: (id: string, close: () => void, open: (id: string) => void) => ReactNode;
   /** Resolves to null when the board refused it. */
   onUpdateFolder: (id: string, changes: FolderChanges) => Promise<unknown>;
+  onStopSession?: (id: string) => Promise<unknown>;
+  /** Start the cards the main session waits with. */
+  onStartHeld?: () => Promise<unknown>;
   onOpenMemory?: (folder: string) => void;
   onOpenFolders: () => void;
   onCreate?: (title: string) => Promise<Task | null>;
@@ -77,7 +87,9 @@ export function SessionsModal({
 
   const tasks = useMemo(() => board.filter((t) => !t.archived), [board]);
   const rows = useMemo(() => folderRows(tasks, folders, sessions), [tasks, folders, sessions]);
-  const others = useMemo(() => otherSessions(tasks, folders), [tasks, folders]);
+  const mainOne = useMemo(() => main && mainRow(tasks, folders, sessions, main), [tasks, folders, sessions, main]);
+  const held = useMemo(() => tasks.filter((t) => onHold(t, folders, main)), [tasks, folders, main]);
+  const others = useMemo(() => otherSessions(tasks, folders, main), [tasks, folders, main]);
   const links = useMemo(() => edgesOf(tasks).length, [tasks]);
 
   useEffect(() => {
@@ -104,18 +116,19 @@ export function SessionsModal({
   const reset = async (folder: Folder) => {
     setResetting(null);
     setNotice(null);
-    if ((await onUpdateFolder(folder.id, { resetSession: true })) === null) setNotice(`The session of ${folder.name} could not be reset.`);
+    if ((await onUpdateFolder(folder.id, { resetSession: true })) === null) setNotice(`${folder.id === MAIN_SESSION ? 'The main session' : `The session of ${folder.name}`} could not be reset.`);
   };
 
   const started = rows.filter((r) => r.state !== 'new');
   const fresh = rows.filter((r) => r.state === 'new');
   const running = others.filter((s) => s.now);
   const earlier = others.filter((s) => !s.now);
+  const own = mainOne ? [mainOne, ...rows] : rows;
   const counts = [
-    { n: runningCount(rows, others), text: 'running', live: true },
-    { n: rows.filter((r) => r.state === 'error').length, text: 'stopped with an error' },
-    { n: rows.filter((r) => r.state === 'idle').length, text: 'idle' },
-    { n: fresh.length, text: 'not started' },
+    { n: runningCount(own, others), text: 'running', live: true },
+    { n: own.filter((r) => r.state === 'error').length, text: 'stopped with an error' },
+    { n: own.filter((r) => r.state === 'idle').length, text: 'idle' },
+    { n: own.filter((r) => r.state === 'new').length, text: 'not started' },
   ].filter((c) => c.n || c.live);
 
   const isLive = (row: FolderRow) => row.state === 'running' || row.state === 'waiting';
@@ -131,6 +144,21 @@ export function SessionsModal({
       onSaveFirst={(passage) => setSaving({ folder: row.folder, passage })}
       onOpenMemory={onOpenMemory && (() => onOpenMemory(row.folder.id))}
       onOpenCard={setOpenCard}
+      settings={
+        row.folder.id === MAIN_SESSION && (
+          <MainSettings
+            row={row}
+            tasks={tasks}
+            // like its memory: only the computer that runs the board may change it
+            here={api !== null}
+            held={held}
+            onUpdate={(changes) => onUpdateFolder(MAIN_SESSION, changes)}
+            onStop={onStopSession && (() => void onStopSession(MAIN_SESSION))}
+            onStartHeld={onStartHeld && (() => void onStartHeld())}
+            onOpenCard={setOpenCard}
+          />
+        )
+      }
     />
   );
 
@@ -215,9 +243,12 @@ export function SessionsModal({
             // laid out by the room it has, not the window: an open card takes half of it
             <div className="@container min-w-0 flex-1 overflow-y-auto">
               <div className="flex flex-col gap-3.5 p-4 @3xl:p-5">
+                {mainOne && panel(mainOne)}
                 {!rows.length && (
                   <p className="rounded-xl border border-dashed border-[var(--color-line)] px-4 py-3 text-[12.5px] text-zinc-500">
-                    No folder has its own session. With one, Claude works the folder's cards by itself and remembers the earlier ones.{' '}
+                    {mainOne
+                      ? "No folder has its own session. With one, a folder's cards run in a Claude session of their own, with a separate memory."
+                      : "No folder has its own session. With one, Claude works the folder's cards by itself and remembers the earlier ones."}{' '}
                     <button onClick={onOpenFolders} className="text-sky-300 hover:text-sky-200">
                       Open Folders
                     </button>
@@ -259,7 +290,7 @@ export function SessionsModal({
           api={api}
           folder={saving.folder}
           passage={saving.passage}
-          working={rows.some((r) => r.folder.id === saving.folder.id && r.state === 'running')}
+          working={own.some((r) => r.folder.id === saving.folder.id && r.state === 'running')}
           resetAfter
           onClose={() => setSaving(null)}
           onSaved={(name) => {
@@ -273,7 +304,7 @@ export function SessionsModal({
   );
 }
 
-/** A folder's own session: how large it is, what it is on, what it knows and which cards it remembers. */
+/** The main session or a folder's own: how large it is, what it is on, what it knows and which cards it remembers. */
 function FolderPanel({
   row,
   api,
@@ -284,6 +315,7 @@ function FolderPanel({
   onSaveFirst,
   onOpenMemory,
   onOpenCard,
+  settings,
 }: {
   row: FolderRow;
   api: Api | null;
@@ -294,8 +326,12 @@ function FolderPanel({
   onSaveFirst: (passage: Passage) => void;
   onOpenMemory?: () => void;
   onOpenCard: (id: string) => void;
+  /** Below everything else, across the panel. */
+  settings?: ReactNode;
 }) {
   const { folder, state, now } = row;
+  const main = folder.id === MAIN_SESSION;
+  const label = main ? 'Main session' : `Session of ${folder.name}`;
   // the size changes with every card: read it again when one starts or ends, and after the memory window was open
   const { memory, error, load, attempt } = useFolderMemory(api, folder, `${now?.id}/${now?.startedAt}/${state}/${covered}`);
   const summary = memory?.summary ?? null;
@@ -317,12 +353,13 @@ function FolderPanel({
   const idleSince = memory?.lastActivity ?? row.lastAt;
 
   return (
-    <Panel tone={FOLDER_TONE[folder.color].text} label={`Session of ${folder.name}`}>
+    <Panel tone={main ? 'text-sky-300' : FOLDER_TONE[folder.color].text} label={label}>
       <div className="min-w-0 @2xl:row-span-3 @5xl:row-span-2">
         <h3 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-zinc-50">
-          <FolderIcon className={cx('size-4', FOLDER_TONE[folder.color].text)} />
-          <span className="min-w-0 truncate">{folder.name}</span>
+          {!main && <FolderIcon className={cx('size-4', FOLDER_TONE[folder.color].text)} />}
+          <span className="min-w-0 truncate">{main ? label : folder.name}</span>
         </h3>
+        {main && <p className="mt-0.5 text-[12px] leading-snug text-zinc-500">Takes every card that is not in a folder with its own session.</p>}
         <p className="mt-1 mb-3 text-[12px] text-zinc-500">
           {row.model}
           {row.isDefault && row.model && ' (default)'}
@@ -333,7 +370,7 @@ function FolderPanel({
         {tokens != null && <Meter tokens={tokens} />}
 
         {resetting ? (
-          <div role="alertdialog" aria-label={`Reset the session of ${folder.name}?`} className="mt-3.5 rounded-lg bg-amber-400/[0.08] px-3 py-2.5 text-[12px] leading-relaxed text-amber-200">
+          <div role="alertdialog" aria-label={main ? 'Reset the main session?' : `Reset the session of ${folder.name}?`} className="mt-3.5 rounded-lg bg-amber-400/[0.08] px-3 py-2.5 text-[12px] leading-relaxed text-amber-200">
             <p className="font-medium">Forget everything this session remembers?</p>
             <p className="mt-0.5 text-amber-200/75">
               The next card starts fresh.
@@ -404,7 +441,19 @@ function FolderPanel({
         ) : state === 'error' ? (
           <p className="rounded-lg bg-red-500/[0.08] px-3 py-2 text-[12.5px] leading-relaxed break-words text-red-300">{row.error ?? 'The session stopped with an error.'}</p>
         ) : (
-          !row.next.length && <p className="text-[12.5px] text-zinc-500">Nothing to do. The next card in this folder continues this session.</p>
+          <p className="text-[12.5px] text-zinc-500">
+            {state === 'off'
+              ? 'Switched off. Its cards wait for /ticketrail-work in a terminal.'
+              : row.waitsFor === 'terminal'
+                ? 'A worker in a terminal is there and takes the next cards. This session takes over when it stops.'
+                : row.waitsFor === 'slot'
+                  ? 'Cards are waiting, but as many sessions run as may run at once. It starts when one of them ends.'
+                  : row.next.length > 0
+                    ? 'Starting with the next card in a moment.'
+                    : main
+                      ? 'Nothing to do. It starts by itself when a card is in Plan or Implement.'
+                      : 'Nothing to do. The next card in this folder continues this session.'}
+          </p>
         )}
         {(now || row.next.length > 0) && <Next tasks={row.next} onOpenCard={onOpenCard} />}
         {!now && <div className="mt-1.5">{strip}</div>}
@@ -415,7 +464,83 @@ function FolderPanel({
       </div>
 
       {now && <div className="min-w-0 @2xl:col-start-2 @5xl:col-span-2">{strip}</div>}
+      {settings && <div className="col-span-full min-w-0">{settings}</div>}
     </Panel>
+  );
+}
+
+/** What can be set for the main session. For a folder's own session the same is under Folders. */
+function MainSettings({
+  row,
+  tasks,
+  here,
+  held,
+  onUpdate,
+  onStop,
+  onStartHeld,
+  onOpenCard,
+}: {
+  row: FolderRow;
+  tasks: Task[];
+  here: boolean;
+  held: Task[];
+  onUpdate: (changes: FolderChanges) => Promise<unknown>;
+  onStop?: () => void;
+  onStartHeld?: () => void;
+  onOpenCard: (id: string) => void;
+}) {
+  const { folder, state, now } = row;
+  const running = state === 'running' || state === 'waiting';
+  const reasons = [...new Set(held.map((t) => HOLD_REASON[t.hold!]))];
+  return (
+    <div className="flex flex-col gap-3 border-t border-white/[0.06] pt-3 text-[11.5px] text-zinc-500">
+      {held.length > 0 && (
+        <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-amber-400/[0.08] px-3 py-2.5 text-[12px] leading-relaxed text-amber-200">
+          <div className="min-w-0 flex-1 basis-72">
+            <p>
+              <span className="font-semibold">
+                {held.length} {held.length === 1 ? 'card is' : 'cards are'} on hold.
+              </span>{' '}
+              {held.length === 1 ? reasons[0] : 'They do not start by themselves. Open one to see why, and to start only that one.'}
+            </p>
+            <div className="mt-1.5 flex text-zinc-300">
+              <Chips chips={held.map(taskChip)} limit={4} onOpenCard={onOpenCard} />
+            </div>
+          </div>
+          {here && onStartHeld ? (
+            <button onClick={onStartHeld} className="pk-press rounded-md bg-amber-500/80 px-2.5 py-1 text-[11.5px] font-medium text-amber-950 hover:bg-amber-400">
+              {held.length === 1 ? 'Start it' : `Start all ${held.length}`}
+            </button>
+          ) : (
+            <span>Start them on the computer that runs the board.</span>
+          )}
+        </div>
+      )}
+      {here ? (
+        <>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <label className="flex items-center gap-2 text-zinc-300" title="Off: cards outside folders with their own session wait for /ticketrail-work in a terminal">
+              <input type="checkbox" checked={folder.ownSession} onChange={(e) => void onUpdate({ ownSession: e.target.checked })} className="accent-sky-500" />
+              Start cards by itself
+            </label>
+            {running && onStop && (
+              <button
+                onClick={onStop}
+                title={now ? `Ends the work on #${now.number}. The card goes back to its lane and waits there until you start it` : 'Ends this run'}
+                className="rounded px-1.5 py-0.5 hover:bg-white/5 hover:text-zinc-200"
+              >
+                Stop
+              </button>
+            )}
+            {!folder.ownSession && now && <span>Claude finishes #{now.number} first.</span>}
+          </div>
+          <FolderModel folder={folder} tasks={tasks} running={running} onUpdate={onUpdate} />
+          <FolderRights folder={folder} running={running} onUpdate={onUpdate} />
+        </>
+      ) : (
+        <p>Settings of this session can only be changed on the computer that runs the board.</p>
+      )}
+    </div>
   );
 }
 
@@ -463,6 +588,7 @@ const PILL = {
   error: { box: 'bg-red-500/[0.12] text-red-300', dot: 'bg-red-400', text: 'error' },
   idle: { box: 'bg-white/[0.05] text-zinc-400', dot: 'bg-zinc-600', text: 'idle' },
   new: { box: 'bg-white/[0.05] text-zinc-400', dot: 'bg-zinc-600', text: 'not started' },
+  off: { box: 'bg-white/[0.05] text-zinc-400', dot: 'bg-zinc-600', text: 'switched off' },
 } as const;
 
 function Pill({ state, children }: { state: keyof typeof PILL; children?: ReactNode }) {
@@ -623,7 +749,7 @@ function Knows({
 }) {
   const summary = memory?.summary ?? null;
   const ready = memory?.status === 'ready';
-  const cost = `Runs Claude once on an excerpt: up to about ${EXCERPT_TOKENS.toLocaleString('en-US')} tokens, plus what Claude Code itself needs. The folder's session is not touched.`;
+  const cost = `Runs Claude once on an excerpt: up to about ${EXCERPT_TOKENS.toLocaleString('en-US')} tokens, plus what Claude Code itself needs. The session itself is not touched.`;
   const problem = memory?.job.error ?? error;
   const box = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
@@ -639,7 +765,7 @@ function Knows({
   }, [summary?.text]);
 
   return (
-    <div role="group" aria-label={`What the session of ${folder.name} knows`}>
+    <div role="group" aria-label={folder.id === MAIN_SESSION ? 'What the main session knows' : `What the session of ${folder.name} knows`}>
       <div className="mb-2 flex min-h-[18px] items-center gap-2.5">
         <p className={cx(LABEL, 'shrink-0')}>What it knows</p>
         {summary && (
@@ -684,7 +810,7 @@ function Knows({
                 </button>
               </>
             ) : memory ? (
-              MEMORY_NOTICE[memory.status as Exclude<FolderMemory['status'], 'ready'>]
+              (folder.id === MAIN_SESSION ? MAIN_MEMORY_NOTICE : MEMORY_NOTICE)[memory.status as Exclude<FolderMemory['status'], 'ready'>]
             ) : problem ? (
               'The memory could not be read.'
             ) : (
@@ -703,6 +829,7 @@ function Knows({
 }
 
 function title(s: OtherSession): string {
+  if (s.kind === 'main') return 'Main session, earlier';
   if (s.kind === 'reset') return 'Reset folder session';
   if (s.kind === 'off') return 'Folder session, switched off';
   if (s.kind === 'unknown') return 'Earlier worker';

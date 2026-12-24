@@ -209,7 +209,7 @@ describe('starting sessions on a model', () => {
     expect(calls).toHaveLength(2);
     expect(modelOf(1)).toBe('sonnet');
     expect(sessionOf(1)).toBe(sessionOf(0));
-    expect(runner.states()[0]).toMatchObject({ status: 'running', lastError: null });
+    expect(runner.states().at(-1)!).toMatchObject({ status: 'running', lastError: null });
     vi.stubEnv('TICKETRAIL_FOLDER_RIGHTS', calls[1].env.TICKETRAIL_FOLDER_RIGHTS);
     expect(await next()).toBe('claimed');
   });
@@ -223,14 +223,14 @@ describe('starting sessions on a model', () => {
     fs.appendFileSync(log, `${JSON.stringify({ type: 'assistant', error: 'model_not_found', message: {} })}\n${JSON.stringify({ type: 'result', is_error: true, result: 'There is an issue' })}\n`);
     calls[0].child.stderr.write('[claude-code:unrecognized_model] {}\n');
     calls[0].child.emit('exit', 1);
-    expect(runner.states()[0]).toMatchObject({ status: 'error', lastError: expect.stringContaining('cannot use the model "claude-nope-9"') });
+    expect(runner.states().at(-1)!).toMatchObject({ status: 'error', lastError: expect.stringContaining('cannot use the model "claude-nope-9"') });
     runner.tick();
     expect(calls).toHaveLength(1);
 
     store.updateFolder(a.id, { model: 'sonnet' });
     runner.tick();
     expect(modelOf(1)).toBe('sonnet');
-    expect(runner.states()[0]).toMatchObject({ status: 'running', lastError: null });
+    expect(runner.states().at(-1)!).toMatchObject({ status: 'running', lastError: null });
   });
 });
 

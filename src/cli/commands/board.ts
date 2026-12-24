@@ -13,7 +13,7 @@ import {
   type Task,
   type TaskType,
 } from '../../core/task.ts';
-import { FOLDER_COLORS, isFolderColor } from '../../core/folder.ts';
+import { FOLDER_COLORS, isFolderColor, MAIN_SESSION } from '../../core/folder.ts';
 import { flagBool, flagList, flagString, type Args } from '../args.ts';
 import { printJson, textInput } from '../io.ts';
 import { withPaths } from './attach.ts';
@@ -244,7 +244,7 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
     'Usage: ticketrail folder add "name" [--color sky] [--own-session] | rename <folder> "new name" | color <folder> <colour> | ' +
     'session <folder> on|off|reset | model <folder> <name>|default | remove <folder>';
   const resolve = () => {
-    const found = ref ? store.findFolder(ref) : null;
+    const found = ref === MAIN_SESSION ? store.main() : ref ? store.findFolder(ref) : null;
     if (!found) throw new Error(ref ? `No folder "${ref}"` : usage);
     return found;
   };
@@ -273,6 +273,7 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
       const changes = state === 'reset' ? { resetSession: true } : { ownSession: state === 'on' };
       const folder = store.updateFolder(resolve().id, changes);
       if (state === 'reset') return console.log(`folder "${folder.name}": its next session starts fresh`);
+      if (folder.id === MAIN_SESSION) return console.log(folder.ownSession ? 'the main session is on: queued cards start by themselves' : 'the main session is off: cards wait for /ticketrail-work');
       return console.log(`folder "${folder.name}" ${folder.ownSession ? 'now runs in its own session' : 'is worked by any worker again'}`);
     }
     case 'model': {
@@ -280,7 +281,7 @@ export function folderCommand(store: Store, args: Args, positional: string[]): v
       if (!model) throw new Error(usage);
       const folder = store.updateFolder(resolve().id, { model });
       const on = folder.model ? `on ${folder.model}` : 'on the model set in Claude Code';
-      return console.log(`folder "${folder.name}": its own session runs ${on}, from its next card on`);
+      return console.log(`${folder.id === MAIN_SESSION ? 'the main session' : `folder "${folder.name}": its own session`} runs ${on}, from its next card on`);
     }
     case 'remove': {
       const folder = resolve();

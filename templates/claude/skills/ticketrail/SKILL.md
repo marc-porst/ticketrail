@@ -170,6 +170,15 @@ how you work a card, and a card with no folder is normal. Leave them alone unles
 asks. When you create a follow-up card, you can give it the same folder:
 `{{pk}} add "title" --folder "<name>"`.
 
+### The main session
+
+The board server also runs one **main session** per project. It takes the cards without a folder and
+those in folders without their own session, and claims with `{{pk}} next --folder main-session`. If
+that is you, claim only with that flag, run each ticketrail command as its own Bash call, and end your
+turn when `next` says `none`: the board starts you again. A worker in a terminal (`/ticketrail-work`)
+goes first: while it is there, the main session leaves it the cards it takes. A queued card with
+`hold` set waits until the user starts it; never clear a hold yourself.
+
 ### Folders with their own session
 
 A folder can be set to **run with its own session** (`ownSession` in `{{pk}} folders`). Its cards

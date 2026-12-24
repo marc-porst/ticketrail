@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../src/core/store.ts';
-import { folderWorkerName, mayClaim, normalizeFolders } from '../src/core/folder.ts';
+import { MAIN_SESSION, folderWorkerName, mayClaim, normalizeFolders } from '../src/core/folder.ts';
 import { startHeartbeat, workerPresence } from '../src/core/presence.ts';
 import { nextCommand, waitCommand } from '../src/cli/commands/work.ts';
 import { FolderRunner, folderPrompt } from '../src/server/folder-runner.ts';
@@ -201,8 +201,9 @@ describe('the folder runner', () => {
     return store.claimNext({ worker: folderWorkerName(folder), folder: folderId });
   };
 
-  it('does nothing while no own-session folder has work', () => {
+  it('does nothing while no own-session folder has work and the main session is off', () => {
     const { spawn, calls } = fakeSpawn();
+    store.updateFolder(MAIN_SESSION, { ownSession: false });
     store.createFolder({ name: 'A', ownSession: true });
     store.create({ title: 'unfiled', column: 'implement' });
     runner(spawn).start().close();
@@ -225,13 +226,16 @@ describe('the folder runner', () => {
     expect(store.findFolder('A')?.sessionId).toBe(sessionId);
     expect(first.args[first.args.indexOf('-p') + 1]).toContain(`next --folder ${a.id}`);
     expect(first.args[first.args.indexOf('--allowedTools') + 1]).toBe('Bash(node cli.js:*)');
-    expect(r.states()).toEqual([expect.objectContaining({ folder: a.id, status: 'running' })]);
+    expect(r.states()).toEqual([
+      expect.objectContaining({ folder: MAIN_SESSION, status: 'idle' }),
+      expect.objectContaining({ folder: a.id, status: 'running' }),
+    ]);
 
     // the session works the card and exits cleanly
     const claimed = claimAs(a.id, sessionId)!;
     store.finish(claimed.id, 'ok');
     first.child.emit('exit', 0);
-    expect(r.states()[0]).toMatchObject({ status: 'idle', lastError: null });
+    expect(r.states().at(-1)!).toMatchObject({ status: 'idle', lastError: null });
 
     // a transcript for the session exists now, so the next card resumes it
     const projects = path.join(root, 'home', 'projects', 'x');
@@ -275,8 +279,8 @@ describe('the folder runner', () => {
     const after = store.get(card.id)!;
     expect(after.column).toBe('user-input');
     expect(after.messages.at(-1)?.text).toMatch(/session ended before finishing/);
-    expect(r.states()[0]).toMatchObject({ status: 'error' });
-    expect(r.states()[0].lastError).toMatch(/overloaded/);
+    expect(r.states().at(-1)!).toMatchObject({ status: 'error' });
+    expect(r.states().at(-1)!.lastError).toMatch(/overloaded/);
 
     // not straight away: the error stays on the board for a while
     r.tick();
@@ -294,7 +298,7 @@ describe('the folder runner', () => {
     calls[1].child.emit('exit', 1); // second failure: paused
     r.tick();
     expect(calls).toHaveLength(2);
-    expect(r.states()[0]).toMatchObject({ status: 'error' });
+    expect(r.states().at(-1)!).toMatchObject({ status: 'error' });
     r.close();
   });
 
@@ -304,8 +308,8 @@ describe('the folder runner', () => {
     store.create({ title: 'ignored', column: 'implement', folder: a.id });
     const r = runner(spawn).start();
     calls[0].child.emit('exit', 0);
-    expect(r.states()[0]).toMatchObject({ status: 'error' });
-    expect(r.states()[0].lastError).toMatch(/without taking a card/);
+    expect(r.states().at(-1)!).toMatchObject({ status: 'error' });
+    expect(r.states().at(-1)!.lastError).toMatch(/without taking a card/);
   });
 
   it('Stop puts the card back in its lane', async () => {
@@ -339,7 +343,7 @@ describe('the folder runner', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(calls[0].child.killed).toEqual(['SIGTERM']);
     expect(store.get(card.id)!.column).toBe('backlog');
-    expect(r.states()[0]).toMatchObject({ status: 'running', lastError: null });
+    expect(r.states().at(-1)!).toMatchObject({ status: 'running', lastError: null });
     expect(calls).toHaveLength(2);
     r.tick();
     expect(calls[1].child.killed).toEqual([]);
@@ -380,8 +384,8 @@ describe('the folder runner', () => {
     store.create({ title: 'x', column: 'implement', folder: a.id });
     const r = new FolderRunner(store, { claudeBin: path.join(root, 'missing'), spawn, pollMs: 60_000 }).start();
     expect(calls).toHaveLength(0);
-    expect(r.states()[0]).toMatchObject({ status: 'error' });
-    expect(r.states()[0].lastError).toMatch(/not found/);
+    expect(r.states().at(-1)!).toMatchObject({ status: 'error' });
+    expect(r.states().at(-1)!.lastError).toMatch(/not found/);
   });
 
   it('tells the session to claim only its own folder and to stop when there is none', () => {
@@ -433,7 +437,10 @@ describe('folder sessions over HTTP', () => {
     expect(calls.length).toBe(1);
 
     const board = await send('GET', '/api/board');
-    expect(board.body.workers.folderSessions).toEqual([expect.objectContaining({ folder: created.body.id, status: 'running' })]);
+    expect(board.body.workers.folderSessions).toEqual([
+      expect.objectContaining({ folder: MAIN_SESSION, status: 'idle' }),
+      expect.objectContaining({ folder: created.body.id, status: 'running' }),
+    ]);
 
     const stopped = await send('POST', `/api/projects/${pid}/folders/${created.body.id}/session/stop`);
     expect(stopped.body).toEqual({ stopped: true });

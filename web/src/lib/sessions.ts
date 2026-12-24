@@ -1,20 +1,23 @@
 import {
+  MAIN_SESSION,
   effectiveFolder,
   folderWorkerName,
   laneOrder,
+  mayClaim,
   modelLabel,
   needsUser,
   type Folder,
   type FolderSessionState,
+  type Hold,
   type Task,
 } from './types.ts';
 
 /** Which Claude session worked which cards, from what the board itself knows. */
 
-/** `new`: switched on, but no card has started it yet. */
-export type FolderState = 'running' | 'waiting' | 'error' | 'idle' | 'new';
+/** `new`: switched on, but no card has started it yet. `off`: only the main session is shown while it is off. */
+export type FolderState = 'running' | 'waiting' | 'error' | 'idle' | 'new' | 'off';
 
-/** A folder that has its own session. */
+/** A folder that has its own session, or the main session. */
 export interface FolderRow {
   folder: Folder;
   state: FolderState;
@@ -30,10 +33,11 @@ export interface FolderRow {
   isDefault: boolean;
   lastAt: string | null;
   error: string | null;
+  waitsFor: FolderSessionState['waitsFor'] | null;
 }
 
-/** `reset`: once a folder's own. `off`: a folder's own, which is switched off. `unknown`: only older runs, which do not say. */
-export type OtherKind = 'reset' | 'off' | 'terminal' | 'unknown';
+/** `main`: once the main session. `reset`: once a folder's own. `off`: a folder's own, which is switched off. `unknown`: only older runs, which do not say. */
+export type OtherKind = 'main' | 'reset' | 'off' | 'terminal' | 'unknown';
 
 /** Any other session that worked cards of this board. */
 export interface OtherSession {
@@ -75,46 +79,75 @@ function folderModel(folder: Folder, tasks: readonly Task[]): string {
 /** A worker is on this card, or waits for the user's answer to it. */
 const underway = (t: Task) => t.column === 'in-progress' || (t.column === 'user-input' && needsUser(t));
 
+/** One session's panel. `inFolder`: the cards it works; `next`: those of them it takes by itself. */
+function rowOf(folder: Folder, inFolder: Task[], next: Task[], visible: Task[], folders: readonly Folder[], sessions: readonly FolderSessionState[]): FolderRow {
+  const live = sessions.find((s) => s.folder === folder.id);
+  const its = (t: Task) => (t.session && folder.sessionId ? t.session.id === folder.sessionId : t.claimedBy === folderWorkerName(folder));
+  const onIt = inFolder.filter((t) => underway(t) && its(t));
+  const now = onIt.find((t) => t.column === 'in-progress') ?? onIt[0] ?? null;
+  const cards = visible
+    .filter((t) => folder.sessionId && (t.session?.id === folder.sessionId || t.sessionHistory.some((r) => r.session === folder.sessionId)))
+    .sort((a, b) => latest(a).localeCompare(latest(b)));
+  const state: FolderState =
+    now && needsUser(now) ? 'waiting'
+    : now || live?.status === 'running' ? 'running'
+    : !folder.ownSession ? 'off'
+    : live?.status === 'error' ? 'error'
+    : folder.sessionId ? 'idle'
+    : 'new';
+  return {
+    folder,
+    state,
+    now,
+    // the order it claims them in: Implement before Plan, each from the top
+    next: (['implement', 'plan'] as const).flatMap((column) => laneOrder(next.filter((t) => t.column === column), folders)),
+    cards,
+    model: folderModel(folder, visible),
+    isDefault: !folder.model,
+    lastAt: cards.length ? latest(cards[cards.length - 1]) : null,
+    error: live?.status === 'error' ? live.lastError : null,
+    waitsFor: live?.waitsFor ?? null,
+  };
+}
+
 export function folderRows(tasks: readonly Task[], folders: readonly Folder[], sessions: readonly FolderSessionState[]): FolderRow[] {
   const visible = tasks.filter((t) => !t.archived);
-  const rank: Record<FolderState, number> = { waiting: 0, running: 0, error: 1, idle: 2, new: 3 };
+  const rank: Record<FolderState, number> = { waiting: 0, running: 0, error: 1, idle: 2, new: 3, off: 4 };
   return folders
     .filter((f) => f.ownSession)
-    .map((folder): FolderRow => {
-      const live = sessions.find((s) => s.folder === folder.id);
-      const its = (t: Task) => (t.session && folder.sessionId ? t.session.id === folder.sessionId : t.claimedBy === folderWorkerName(folder));
+    .map((folder) => {
       const inFolder = visible.filter((t) => effectiveFolder(t, folders) === folder.id);
-      const onIt = inFolder.filter((t) => underway(t) && its(t));
-      const now = onIt.find((t) => t.column === 'in-progress') ?? onIt[0] ?? null;
-      const cards = visible
-        .filter((t) => folder.sessionId && (t.session?.id === folder.sessionId || t.sessionHistory.some((r) => r.session === folder.sessionId)))
-        .sort((a, b) => latest(a).localeCompare(latest(b)));
-      const state: FolderState =
-        now && needsUser(now) ? 'waiting'
-        : now || live?.status === 'running' ? 'running'
-        : live?.status === 'error' ? 'error'
-        : folder.sessionId ? 'idle'
-        : 'new';
-      return {
-        folder,
-        state,
-        now,
-        // the order it claims them in: Implement before Plan, each from the top
-        next: (['implement', 'plan'] as const).flatMap((column) => laneOrder(inFolder.filter((t) => t.column === column), folders)),
-        cards,
-        model: folderModel(folder, visible),
-        isDefault: !folder.model,
-        lastAt: cards.length ? latest(cards[cards.length - 1]) : null,
-        error: live?.status === 'error' ? live.lastError : null,
-      };
+      return rowOf(folder, inFolder, inFolder, visible, folders, sessions);
     })
     .sort((a, b) => rank[a.state] - rank[b.state]);
 }
 
-/** Every session that is not the present one of a folder shown above; running ones first, then the latest. */
-export function otherSessions(tasks: readonly Task[], folders: readonly Folder[]): OtherSession[] {
+const asMain = { worker: MAIN_SESSION, folder: MAIN_SESSION, match: () => true };
+const isQueued = (t: Task) => t.column === 'plan' || t.column === 'implement';
+
+/** The main session's panel: also there while it is switched off or has never run. */
+export function mainRow(tasks: readonly Task[], folders: readonly Folder[], sessions: readonly FolderSessionState[], main: Folder): FolderRow {
+  const visible = tasks.filter((t) => !t.archived);
+  return rowOf(main, visible, visible.filter((t) => isQueued(t) && mayClaim(t, folders, asMain)), visible, folders, sessions);
+}
+
+/** Does this queued card wait only because it is on hold? Any other session or worker would take it as usual. */
+export function onHold(task: Task, folders: readonly Folder[], main: Folder | null | undefined): boolean {
+  return Boolean(main?.ownSession && task.hold && isQueued(task) && mayClaim({ ...task, hold: null }, folders, asMain));
+}
+
+/** Why a card on hold does not start by itself, for the user. */
+export const HOLD_REASON: Record<Hold, string> = {
+  update: 'It was already waiting here when the main session came to this board.',
+  remote: 'It was queued from another device, and only this computer may start Claude.',
+  stopped: 'You stopped the main session on it.',
+};
+
+/** Every session that is not the present main one or a folder's shown above; running ones first, then the latest. */
+export function otherSessions(tasks: readonly Task[], folders: readonly Folder[], main?: Folder | null): OtherSession[] {
   const own = new Set(folders.filter((f) => f.ownSession && f.sessionId).map((f) => f.sessionId));
-  const shown = folderRows(tasks, folders, []).map((r) => r.now?.id);
+  if (main?.sessionId) own.add(main.sessionId);
+  const shown = [...folderRows(tasks, folders, []), ...(main ? [mainRow(tasks, folders, [], main)] : [])].map((r) => r.now?.id);
   type Found = { id: string | null; worker?: string | null; now: Task | null; cards: Map<string, Task>; model: string | null; modelAt: string; lastAt: string };
   const found = new Map<string, Found>();
   const add = (key: string, id: string | null, task: Task, at: string) => {
@@ -144,8 +177,8 @@ export function otherSessions(tasks: readonly Task[], folders: readonly Folder[]
       return {
         id: e.id,
         key,
-        kind: folders.some((f) => e.id && f.sessionId === e.id) ? 'off' : ofFolderSession(e.worker) ? 'reset' : e.worker === undefined ? 'unknown' : 'terminal',
-        worker: ofFolderSession(e.worker) ? null : (e.worker ?? null),
+        kind: e.worker === MAIN_SESSION ? 'main' : folders.some((f) => e.id && f.sessionId === e.id) ? 'off' : ofFolderSession(e.worker) ? 'reset' : e.worker === undefined ? 'unknown' : 'terminal',
+        worker: e.worker === MAIN_SESSION || ofFolderSession(e.worker) ? null : (e.worker ?? null),
         now: e.now,
         waiting: Boolean(e.now && needsUser(e.now)),
         cards,

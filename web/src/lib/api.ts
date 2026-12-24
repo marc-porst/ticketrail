@@ -38,6 +38,8 @@ export interface ProjectView {
   isDefault: boolean;
   summary: { queued: number; inProgress: number; blocked: number; done: number; total: number };
   workers?: WorkerPresence;
+  /** Its main session takes cards by itself. Absent from an older server. */
+  mainSession?: boolean;
 }
 
 export const listProjects = () =>
@@ -166,6 +168,10 @@ export function apiFor(projectId: string) {
   /** Stop a folder's own session; its card goes back to its lane. */
   stopFolderSession: (id: string) =>
     request<{ stopped: boolean }>(`${base}/folders/${id}/session/stop`, { method: 'POST' }),
+
+  /** Let the main session take cards that are on hold: these, or all of them. */
+  startHeld: (cards?: string[]) =>
+    request<{ released: number }>(`${base}/main-session/start`, { method: 'POST', body: JSON.stringify(cards ? { cards } : {}) }),
 
   /** The folder's cards are kept and become unfiled. */
   deleteFolder: (id: string) => request<Folder[]>(`${base}/folders/${id}`, { method: 'DELETE' }),

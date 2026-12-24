@@ -14,13 +14,13 @@ export interface WorkerPresence {
   lastSeen: string | null;
   /** Who those waiting workers are. Absent from an older server. */
   workers?: WaitingWorker[];
-  /** The sessions of folders that have their own, which the board server runs. Absent from an older server. */
+  /** The main session (`folder` is MAIN_SESSION) and those of folders that have their own, which the board server runs. Absent from an older server. */
   folderSessions?: FolderSessionState[];
 }
 
 export type FolderSessionStatus = 'idle' | 'running' | 'error';
 
-/** What the board shows about one folder's own session. */
+/** What the board shows about one session it runs: the main one or a folder's. */
 export interface FolderSessionState {
   folder: string;
   status: FolderSessionStatus;
@@ -30,6 +30,8 @@ export interface FolderSessionState {
   since: string | null;
   /** Why the last run failed, shown on the folder until a run succeeds. */
   lastError: string | null;
+  /** Cards wait for it, but as many sessions run as may at once, or a worker in a terminal takes them. */
+  waitsFor?: 'slot' | 'terminal';
 }
 
 export interface WaitingWorker {

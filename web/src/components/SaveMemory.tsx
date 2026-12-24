@@ -4,6 +4,7 @@ import { freeName } from '../lib/memoryText.ts';
 import { cx } from '../lib/ui.ts';
 import {
   CONTEXT_TOKENS_WARN,
+  MAIN_SESSION,
   MAX_CONTEXT_BYTES,
   PROJECT_SCOPE,
   contextNameFrom,
@@ -51,7 +52,7 @@ export function SaveMemory({
   const [listing, setListing] = useState<ContextListing | null>(null);
   const [drafts, setDrafts] = useState(() => passage.versions.map((v) => v.text.trim()));
   const [version, setVersion] = useState(0);
-  const [scope, setScope] = useState(folder.id);
+  const [scope, setScope] = useState(folder.id === MAIN_SESSION ? PROJECT_SCOPE : folder.id);
   /** What the user typed; until then a free name is suggested. */
   const [typed, setTyped] = useState<string | null>(null);
   /** The file to append to, or null for a new one. */
@@ -164,7 +165,8 @@ export function SaveMemory({
               <p className={LABEL}>Applies to</p>
               <div className="flex gap-1.5">
                 {[
-                  { id: folder.id, label: 'This folder' },
+                  // the main session works cards of many folders: what it knows can only go to all
+                  ...(folder.id === MAIN_SESSION ? [] : [{ id: folder.id, label: 'This folder' }]),
                   { id: PROJECT_SCOPE, label: 'Whole project' },
                 ].map((s) => (
                   <button
@@ -248,7 +250,7 @@ export function SaveMemory({
             <div>
               <label className="flex w-fit items-center gap-2 text-[12.5px] text-zinc-300">
                 <input type="checkbox" checked={reset} disabled={saving || saved !== null} onChange={(e) => setReset(e.target.checked)} className="accent-sky-500" />
-                Reset this folder's session after saving
+                Reset {folder.id === MAIN_SESSION ? 'the main' : "this folder's"} session after saving
               </label>
               {reset && (
                 <p className="mt-1.5 pl-5 text-[11.5px] leading-relaxed text-amber-200/90">

@@ -96,7 +96,10 @@ describe('direct chat', () => {
 
   it('warns when the started card has nobody to work it', () => {
     show({ column: 'implement' }, { unattended: true });
-    expect(screen.getByText(/no worker is running/)).toBeTruthy();
+    expect(screen.getByText(/main session is switched off/)).toBeTruthy();
+    cleanup();
+    show({ column: 'implement', worker: 'fe' }, { unattended: true });
+    expect(screen.getByText(/waits for the worker fe/)).toBeTruthy();
   });
 });
 

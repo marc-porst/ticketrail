@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { clockTime, cx, duration, labelTone, mergeRefs, relativeTime } from '../lib/ui.ts';
-import { folderWorkerName, pendingQuestion, TYPE_LABELS, type Folder, type Message, type Task } from '../lib/types.ts';
+import { MAIN_SESSION, folderWorkerName, pendingQuestion, TYPE_LABELS, type Folder, type Message, type Task } from '../lib/types.ts';
 import { QuestionOptions } from './QuestionOptions.tsx';
+
+const HELD_HINT = 'Claude does not start this card by itself. Open it, or see Sessions, to start it';
 
 export function CardFace({
   task,
@@ -11,10 +13,13 @@ export function CardFace({
   compact = false,
   attached = false,
   folder,
+  held = false,
 }: {
   task: Task;
   /** The folder the card is in, to say when that folder's own session works it. */
   folder?: Folder;
+  /** Queued, but the main session waits for the user to start it. */
+  held?: boolean;
   dragging?: boolean;
   /** Answer buttons follow right under the face, inside the same frame. */
   attached?: boolean;
@@ -48,6 +53,7 @@ export function CardFace({
           {task.labels.slice(0, 3).map((label) => (
             <span key={label} className={cx('size-1.5 shrink-0 rounded-full bg-current', labelTone(label).split(' ')[1])} title={label} />
           ))}
+          {held && <span className="shrink-0 text-[10.5px] text-amber-300" title={HELD_HINT}>on hold</span>}
           <span className="shrink-0 font-mono text-[10px] text-zinc-600">#{task.number}</span>
         </div>
         {waiting && <p className="mt-1 truncate text-[11px] text-amber-100/80">{ask}</p>}
@@ -83,6 +89,12 @@ export function CardFace({
           </span>
         )}
       </div>
+
+      {held && (
+        <p className="mt-2 text-[11.5px] leading-snug text-amber-300" title={HELD_HINT}>
+          On hold. Open the card to start it.
+        </p>
+      )}
 
       {running && (
         <div className="mt-2 rounded-md bg-emerald-400/[0.07] px-2 py-1.5">
@@ -211,14 +223,15 @@ export function Elapsed({ since }: { since: string | null }) {
 /** Which session is on the card: the folder's own, or a named worker. */
 function WorkedBy({ task, folder }: { task: Task; folder?: Folder }) {
   if (!task.claimedBy) return null;
+  const main = task.claimedBy === MAIN_SESSION;
   const own = folder?.ownSession && folder.id === task.folder && folderWorkerName(folder) === task.claimedBy;
   return (
     <span
       className="ml-auto inline-flex min-w-0 items-center gap-1"
-      title={own ? `Worked by the own session of folder ${folder.name}` : `Worked by ${task.claimedBy}`}
+      title={main ? 'Worked by the main session' : own ? `Worked by the own session of folder ${folder.name}` : `Worked by ${task.claimedBy}`}
     >
       <Glyph d="M2 3h12v10H2zM4.5 6.5L6.5 8l-2 1.5M8 10h3" />
-      <span className="truncate">{own ? folder.name : task.claimedBy}</span>
+      <span className="truncate">{main ? 'Main session' : own ? folder.name : task.claimedBy}</span>
     </span>
   );
 }
@@ -258,9 +271,12 @@ export function Card({
   referencedBy,
   compact = false,
   folder,
+  held,
 }: {
   task: Task;
   folder?: Folder;
+  /** Queued, but the main session waits for the user to start it. */
+  held?: boolean;
   onOpen: (task: Task) => void;
   /** Answer the question the card waits on with one of its options, without opening the card. */
   onAnswer?: (task: Task, question: Message, label: string) => void;
@@ -296,7 +312,7 @@ export function Card({
           onClick={() => onOpen(task)}
           className="block w-full cursor-grab touch-none rounded-[10px] active:cursor-grabbing"
         >
-          <CardFace task={task} referencedBy={referencedBy} compact={compact} attached={Boolean(quick)} folder={folder} />
+          <CardFace task={task} referencedBy={referencedBy} compact={compact} attached={Boolean(quick)} folder={folder} held={held} />
         </button>
         {quick && (
           <div className="-mt-px rounded-b-[10px] border border-t-0 border-amber-400/40 bg-[var(--color-surface-2)] px-3 pt-0.5 pb-2">

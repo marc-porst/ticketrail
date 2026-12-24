@@ -46,8 +46,8 @@ import {
 import { FolderDragFace } from './components/FolderGroup.tsx';
 import { cx, labelTone } from './lib/ui.ts';
 import { matchesSearch, searchTerms } from './lib/search.ts';
-import { folderRows, otherSessions, runningCount } from './lib/sessions.ts';
-import { MAX_RELATED, needsUser, type Column, type AgentSummary, type ContextListing, type NotificationSettings, type SkillSummary, type Task } from './lib/types.ts';
+import { HOLD_REASON, folderRows, mainRow, onHold, otherSessions, runningCount } from './lib/sessions.ts';
+import { MAIN_SESSION, MAX_RELATED, needsUser, type Column, type AgentSummary, type ContextListing, type NotificationSettings, type SkillSummary, type Task } from './lib/types.ts';
 
 // The skills view brings a syntax highlighter; load it only when it is opened.
 const SkillsModal = lazyView(() => import('./components/SkillsModal.tsx').then((m) => m.SkillsModal));
@@ -222,7 +222,10 @@ export default function App() {
   );
 
   const folders = useMemo(() => snapshot?.folders ?? [], [snapshot?.folders]);
-  const memoryFolder = memoryOf ? folders.find((f) => f.id === memoryOf) : undefined;
+  const main = snapshot?.main;
+  const memoryFolder = memoryOf ? [...(main ? [main] : []), ...folders].find((f) => f.id === memoryOf) : undefined;
+  /** Cards the main session waits with until they are started by hand. */
+  const held = useMemo(() => new Set((snapshot?.tasks ?? []).filter((t) => onHold(t, folders, main)).map((t) => t.id)), [snapshot?.tasks, folders, main]);
   // the server only answers a browser on its own machine
   const openMemory = snapshot?.chatLocal === true ? setMemoryOf : undefined;
   const byColumn = useMemo(() => groupByColumn(visible, folders), [visible, folders]);
@@ -240,8 +243,10 @@ export default function App() {
   /** Claude sessions at work on this board, for the Sessions button. */
   const sessionsRunning = useMemo(() => {
     const tasks = snapshot?.tasks ?? [];
-    return runningCount(folderRows(tasks, folders, snapshot?.workers?.folderSessions ?? []), otherSessions(tasks, folders));
-  }, [snapshot?.tasks, folders, snapshot?.workers?.folderSessions]);
+    const sessions = snapshot?.workers?.folderSessions ?? [];
+    const own = [...(main ? [mainRow(tasks, folders, sessions, main)] : []), ...folderRows(tasks, folders, sessions)];
+    return runningCount(own, otherSessions(tasks, folders, main));
+  }, [snapshot?.tasks, folders, main, snapshot?.workers?.folderSessions]);
   const active = snapshot?.tasks.find((t) => t.id === activeId) ?? null;
   const blocked = (snapshot?.tasks ?? []).filter((t) => needsUser(t)).length;
   useEffect(() => {
@@ -370,6 +375,11 @@ export default function App() {
       task={task}
       projectId={selected!}
       embedded={embedded}
+      hold={
+        held.has(task.id)
+          ? { reason: HOLD_REASON[task.hold!], onStart: snapshot?.chatLocal ? () => void run(() => api!.startHeld([task.id]).then((r) => (refresh(), r))) : undefined }
+          : null
+      }
       onClose={onClose}
       onPatch={(changes) => void run(() => api!.patch(task.id, changes).then((t) => (refresh(), t)))}
       onReply={(text, answer) => void run(() => api!.reply(task.id, text, answer).then((t) => (refresh(), t)))}
@@ -641,6 +651,8 @@ export default function App() {
               setChatReplies(on);
               void run(() => api!.saveChatReplies(on));
             }}
+            mainSession={main?.ownSession}
+            onMainSessionChange={main && snapshot?.chatLocal ? (on) => void run(() => api!.updateFolder(MAIN_SESSION, { ownSession: on })) : undefined}
           />
           <WorkerIndicator
             connection={connection}
@@ -722,6 +734,7 @@ export default function App() {
               backlinks={backlinks}
               folders={folders}
               folderSessions={snapshot.workers?.folderSessions}
+              held={held}
               collapsed={collapsed}
               overFolderId={overFolder?.column === meta.id ? overFolder.above : null}
               compact={compact}
@@ -868,7 +881,10 @@ export default function App() {
             projectId={selected}
             tasks={snapshot.tasks}
             folders={folders}
+            main={main}
             sessions={snapshot.workers?.folderSessions ?? []}
+            onStopSession={(id) => run(() => api!.stopFolderSession(id))}
+            onStartHeld={() => run(() => api!.startHeld().then((r) => (refresh(), r)))}
             api={openMemory ? api : null}
             covered={Boolean(memoryFolder || pendingDelete)}
             onUpdateFolder={(id, changes) => run(() => api!.updateFolder(id, changes))}

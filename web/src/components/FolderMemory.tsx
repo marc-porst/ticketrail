@@ -3,13 +3,14 @@ import type { Api } from '../lib/api.ts';
 import { cx, FOLDER_TONE, relativeTime } from '../lib/ui.ts';
 import {
   EXCERPT_TOKENS,
+  MAIN_SESSION,
   type Folder,
   type FolderMemory as Memory,
   type FolderSessionState,
   type MemoryRun,
   type SessionEntry,
 } from '../lib/types.ts';
-import { MEMORY_NOTICE, allEntries, cardName, cardsMarkdown, remembered, runMarkdown } from '../lib/memoryText.ts';
+import { MAIN_MEMORY_NOTICE, MEMORY_NOTICE, allEntries, cardName, cardsMarkdown, remembered, runMarkdown } from '../lib/memoryText.ts';
 import { useFolderMemory } from '../lib/useFolderMemory.ts';
 import { DocMarkdown } from './DocMarkdown.tsx';
 import { FolderIcon } from './FolderGroup.tsx';
@@ -87,8 +88,8 @@ export function FolderMemory({
       <div className="relative flex h-[85vh] w-full max-w-[860px] flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[var(--color-surface-1)] pk-panel">
         <header className="border-b border-[var(--color-line)] px-5 pt-4">
           <div className="flex items-center gap-2.5">
-            <FolderIcon className={FOLDER_TONE[folder.color].text} />
-            <h2 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-zinc-100">Memory of {folder.name}</h2>
+            {folder.id !== MAIN_SESSION && <FolderIcon className={FOLDER_TONE[folder.color].text} />}
+            <h2 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-zinc-100">Memory of {folder.id === MAIN_SESSION ? 'the main session' : folder.name}</h2>
             <button
               onClick={() => void load()}
               disabled={loading}
@@ -107,7 +108,7 @@ export function FolderMemory({
             {working && <span className="text-emerald-400">Working now</span>}
             {memory?.lastActivity && <span title={memory.lastActivity}>Last active {relativeTime(memory.lastActivity)}</span>}
             {memory?.tokens != null && (
-              <span title="What Claude reads again with every step. If it is large and little of it matters, a reset under Folders saves tokens.">
+              <span title="What Claude reads again with every step. If it is large and little of it matters, a reset saves tokens.">
                 Holds about {count(memory.tokens)} tokens
               </span>
             )}
@@ -143,7 +144,7 @@ export function FolderMemory({
           ) : (
             <>
               {memory.status !== 'ready' && (
-                <p className="mb-4 rounded-lg border border-[var(--color-line)] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-400">{MEMORY_NOTICE[memory.status]}</p>
+                <p className="mb-4 rounded-lg border border-[var(--color-line)] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-400">{(folder.id === MAIN_SESSION ? MAIN_MEMORY_NOTICE : MEMORY_NOTICE)[memory.status]}</p>
               )}
               {tab === 'knows' && (
                 <Knows
@@ -327,7 +328,7 @@ function Summary({
     setBusy(true);
     void work().finally(() => setBusy(false));
   };
-  const cost = `Reads up to about ${count(EXCERPT_TOKENS)} tokens of the session, plus what Claude Code itself needs. The folder's session is not touched.`;
+  const cost = `Reads up to about ${count(EXCERPT_TOKENS)} tokens of the session, plus what Claude Code itself needs. The session itself is not touched.`;
 
   return (
     <section aria-label="Summary">
@@ -508,7 +509,7 @@ function Files({ memory, onSave }: { memory: Memory; onSave: (passage: Passage) 
         </SaveButton>
       </div>
       <p className="mb-3 text-[12px] leading-relaxed text-zinc-500">
-        Claude Code wrote these notes itself. They count for the whole project, not just this folder, and can only be read here.
+        Claude Code wrote these notes itself. They count for the whole project, not just this session, and can only be read here.
       </p>
       <ul className="flex flex-col gap-2">
         {memory.files.map((f) => (

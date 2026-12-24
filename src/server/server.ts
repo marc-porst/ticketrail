@@ -13,6 +13,7 @@ import {
   removeProject,
   shortenPath,
 } from '../core/registry.ts';
+import { MAIN_SESSION } from '../core/folder.ts';
 import { cliCommand, initBoard } from '../core/board-init.ts';
 import { catchesCommand, toRule } from '../core/permissions.ts';
 import { chooseFolder } from './folder-dialog.ts';
@@ -64,12 +65,13 @@ function snapshot(store: Store, runner?: FolderRunner | null, chat?: ChatRunner 
     boardChat: new BoardChat(store).read().messages,
     columns: COLUMNS.map((id) => ({ id, label: COLUMN_LABELS[id], hint: COLUMN_HINTS[id] })),
     folders: store.folders(),
+    main: store.main(),
     tasks: store.list(),
     workers: presenceOf(store, runner),
   };
 }
 
-/** Worker heartbeats, plus the folder sessions the board runs itself. */
+/** Worker heartbeats, plus the sessions the board runs itself. */
 function presenceOf(store: Store, runner?: FolderRunner | null) {
   return { ...workerPresence(store), folderSessions: runner?.states() ?? [] };
 }
@@ -116,7 +118,7 @@ function localOnly(req: IncomingMessage): void {
 
 function refuseRemoteSession(res: ServerResponse): void {
   sendJson(res, 403, {
-    error: 'A folder session runs Claude Code on the machine serving the board. Turn it on from a browser on that machine.',
+    error: 'This session runs Claude Code on the machine serving the board. Change it from a browser on that machine.',
   });
 }
 
@@ -149,7 +151,7 @@ export async function startServer(
   const stores = new Map<string, Store>([[defaultId, store]]);
   const watchers = new Map<string, BoardWatcher>();
   const presencePolls = new Map<string, NodeJS.Timeout>();
-  /** One folder runner per board: it starts the sessions of folders that have their own. */
+  /** One runner per board: it starts the main session and those of folders that have their own. */
   const runners = new Map<string, FolderRunner>();
   /** One chat runner per board, made when somebody first writes in a chat. */
   const chats = new Map<string, ChatRunner>();
@@ -172,10 +174,16 @@ export async function startServer(
     return runner;
   };
 
+  /** A session was switched on or off: the board says so at once, not with the next look at the heartbeats. */
+  const tellSessions = (target: Store) => {
+    const id = projectId(target.root);
+    hub.broadcastWorkers(id, presenceOf(target, runners.get(id)));
+  };
+
   const tellBoardChat = (target: Store) =>
     hub.broadcastBoardChat(projectId(target.root), new BoardChat(target).read().messages);
 
-  const chatFor = (target: Store): ChatRunner => {
+  const chatFor = ({ base: target }: Store): ChatRunner => {
     const id = projectId(target.root);
     let chat = chats.get(id);
     if (!chat) {
@@ -189,7 +197,7 @@ export async function startServer(
     return chat;
   };
 
-  const memoryFor = (target: Store): MemoryRunner => {
+  const memoryFor = ({ base: target }: Store): MemoryRunner => {
     const id = projectId(target.root);
     const runner = memories.get(id) ?? new MemoryRunner(target, options.memory);
     memories.set(id, runner);
@@ -202,12 +210,12 @@ export async function startServer(
     return { ...snapshot(target, runners.get(id), chats.get(id)), chatLocal: isLoopback(req) };
   };
 
-  /** A board needs a runner (and with it a watcher) only once it has a folder with its own session. */
+  /** Every board has a main session, so every board gets a runner, and with it a watcher. */
   const ensureRunner = (id: string, target: Store): void => {
     try {
-      if (target.folders().some((f) => f.ownSession)) runnerFor(id, target);
+      runnerFor(id, target);
     } catch {
-      /* an unreadable folders.json: no runner until it reads again */
+      /* a board that cannot be read: no runner until it is opened again */
     }
   };
 
@@ -271,7 +279,8 @@ export async function startServer(
           error: `Unknown project "${ctx.params.pid}". Register it with: ticketrail projects add <path>`,
         });
       }
-      return handler(resolved, ctx);
+      // what another device queues waits for a click on this machine; see Store.asRemote
+      return handler(isLoopback(ctx.req) ? resolved : resolved.asRemote(), ctx);
     };
   };
 
@@ -309,6 +318,8 @@ export async function startServer(
     const record = addProject(root);
     const id = projectId(root);
     stores.delete(id);
+    // its main session is there from the first card on, without the board being opened first
+    storeFor(id);
 
     sendJson(res, created ? 201 : 200, {
       created,
@@ -342,6 +353,12 @@ export async function startServer(
     }
     removeProject(record.id);
     stores.delete(record.id);
+    // nobody sees this board any more, so nothing keeps working on it; its cards go back to their lanes
+    const runner = runners.get(record.id);
+    runners.delete(record.id);
+    await runner?.close();
+    clearInterval(presencePolls.get(record.id));
+    presencePolls.delete(record.id);
     const watcher = watchers.get(record.id);
     if (watcher) {
       await watcher.stop();
@@ -458,7 +475,6 @@ export async function startServer(
       const body = await readJsonBody(req);
       if (body.ownSession === true && !isLoopback(req)) return refuseRemoteSession(res);
       sendJson(res, 201, s.createFolder({ name: body.name, color: body.color, ownSession: body.ownSession }));
-      ensureRunner(projectId(s.root), s);
       nudge(projectId(s.root));
     }),
   );
@@ -468,7 +484,8 @@ export async function startServer(
     board(async (s, { req, res, params }) => {
       const { sessionId: _ignored, ...body } = (await readJsonBody(req)) ?? {};
       // a folder session runs Claude on this machine: only a browser on this machine may turn one on
-      if ((body.ownSession === true || body.permissionMode !== undefined) && !isLoopback(req)) {
+      const main = params.fid === MAIN_SESSION;
+      if ((main || body.ownSession === true || body.permissionMode !== undefined) && !isLoopback(req)) {
         return refuseRemoteSession(res);
       }
       if (body.addRule !== undefined || body.removeRule !== undefined) {
@@ -484,14 +501,14 @@ export async function startServer(
           const cli = (options.folderRunner || undefined)?.cli ?? cliCommand(s.root);
           if (body.addRule.list !== 'allow' && catchesCommand(rule, cli)) {
             return sendJson(res, 400, {
-              error: `${rule} would also stop the board's own commands, and the folder's session could not work any more. Name the commands you mean.`,
+              error: `${rule} would also stop the board's own commands, and the session could not work any more. Name the commands you mean.`,
             });
           }
           body.addRule = { list: body.addRule.list, rule };
         }
       }
       sendJson(res, 200, s.updateFolder(params.fid, body));
-      ensureRunner(projectId(s.root), s);
+      tellSessions(s);
       nudge(projectId(s.root));
     }),
   );
@@ -501,6 +518,20 @@ export async function startServer(
     board((s, { res, params }) => {
       const runner = runners.get(projectId(s.root));
       sendJson(res, 200, { stopped: runner?.stop(params.fid) ?? false });
+    }),
+  );
+
+  /** Let the main session take cards that are on hold: those named, or all. It starts Claude here, so only from here. */
+  router.post(
+    '/api/projects/:pid/main-session/start',
+    board(async (s, { req, res }) => {
+      if (!isLoopback(req)) return refuseRemoteSession(res);
+      const { cards } = (await readJsonBody(req)) ?? {};
+      if (cards !== undefined && !(Array.isArray(cards) && cards.every((c) => typeof c === 'string'))) {
+        return sendJson(res, 400, { error: '"cards" must be an array of card ids' });
+      }
+      sendJson(res, 200, { released: s.release(cards) });
+      nudge(projectId(s.root));
     }),
   );
 
@@ -920,7 +951,7 @@ export async function startServer(
 
   addProject(store.root);
   ensureRunner(defaultId, store);
-  // boards on the switcher with folder sessions get theirs back without being opened first
+  // every board on the switcher gets its sessions, without being opened first
   for (const project of describeProjects()) {
     if (project.id !== defaultId && !project.missing) storeFor(project.id);
   }

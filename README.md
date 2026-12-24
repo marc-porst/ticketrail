@@ -13,6 +13,9 @@ on a board in the repo instead: you queue cards, Claude picks them up, plans or 
 asks you questions inside the card, and moves them along. The UI updates live while it works,
 down to every command Claude runs.
 
+**The one rule:** drag a card to **Plan** or **Implement** and Claude starts by itself, no terminal
+needed. A folder with its own session only means that its cards get a separate memory.
+
 The whole bridge is plain JSON on disk. The React UI writes it, Claude writes it, and
 `chokidar` tells everyone else. No daemon, no database, no service to sign up for.
 
@@ -123,9 +126,8 @@ Typing "yes, build it" works too. Whoever works the card reads your chat first.
 > 💡 Good to know
 > - While Claude is **working** on the card, your message goes to that Claude, which reads it at its
 >   next step. There is no instant answer then.
-> - Planning and building still need a worker: `/ticketrail-work`, or a folder
->   [with its own session](#a-folder-with-its-own-session-no-terminal-needed-). If nobody is there to
->   take the card, the chat tells you.
+> - Once the card is in Plan or Implement, the [main session](#the-main-session-) starts by itself. If you
+>   switched it off and nobody is there to take the card, the chat tells you.
 > - Every answer is a short Claude run on your account. Prefer plain notes? Turn off **Claude answers
 >   in the chat** in Settings ⚙️.
 
@@ -417,42 +419,43 @@ and confirm. *(Prefer typing? Click **or type a path** instead, type the folder,
   <img src="docs/images/guide-space-add.png" alt="A folder path typed into the box, next to the Add button" width="480">
 </p>
 
-**Step 4: copy the start line.** The new space appears in the list with **Added.** and one line
-underneath. Press **copy** next to it.
+**Step 4: done!** Pick the new space in the project menu, write your first card and drag it to **Plan** or
+**Implement**. Claude starts by itself. You don't need a Terminal window per space; the board serves all of them.
 
-<p align="center">
-  <img src="docs/images/guide-space-added.png" alt="The new space, marked Added, with the line cd ~/projects/holiday-photos && claude and a copy button" width="480">
-</p>
-
-**Step 5: wake Claude up for this space.** Open a **new** Terminal window (<kbd>⌘</kbd>+<kbd>N</kbd>
-in Terminal), paste the line you copied, and press <kbd>Enter</kbd>. Claude starts. Then type
-`/ticketrail-work` and press <kbd>Enter</kbd>.
-
-<p align="center">
-  <img src="docs/images/guide-claude.png" alt="A Terminal window: cd into the project and start claude, then type /ticketrail-work" width="560">
-</p>
-
-Claude now says it's waiting for cards. Leave this window open, too. ☕ Back on the board, the
-dot at the top right turns green and reads **worker ready**.
-
-> 💡 **The very first time** in a space, Claude may say it has *installed the Ticketrail hooks*
-> and asks you to restart it. Those are small helpers that send its questions to the board instead
-> of the Terminal. When it fits, close the window, open a new one and do step 5 again. You only do
-> this once per space.
-
-**Step 6: done!** Pick the new space in the project menu and write your first card. Each space
-needs its own Claude window (step 5); the board itself serves all of them.
-
-> 💡 Forgot the start line? Open **Configure spaces** again and click the little
-> **terminal icon** (▸_) next to a space: the line shows up again.
+> 💡 Were there cards waiting in **Plan** or **Implement** already? They stay **on hold** until you start them, so
+> nothing begins behind your back. See [The main session](#the-main-session-).
 
 ### Your daily routine ☀️
 
 1. Start the board: `cd ticketrail` and `./start.sh` (the browser opens by itself).
-2. For each space you want Claude to work on, open a Terminal window, go to the project with
-   `cd …` and run `claude`, then type `/ticketrail-work`.
-3. Check the dot at the top right: **worker ready** or **working** means Claude is on duty.
-4. Write cards and drag them. ✨
+2. Write cards and drag them. ✨ The dot at the top right says **ready**, or **working** while Claude is on a card.
+
+### The main session 🤖
+
+Each space has one **main session**: the Claude that works every card, except those in a folder
+[with its own session](#a-folder-with-its-own-session-no-terminal-needed-). The board starts it when a card is
+waiting and it stops when nothing is left, so an idle board costs nothing. It remembers the earlier cards, and
+its questions and permission requests show up on the card.
+
+Click **Sessions** at the top right: its panel comes first. You see what it is doing, what it knows and what is
+next, and you can set its model and what it may do without asking. That works
+[like for a folder](#a-folder-with-its-own-session-no-terminal-needed-), and it starts out just as careful.
+
+**Cards on hold.** Some cards wait for a click on **Start now** (on the card) or **Start all** (under Sessions).
+Moving the card to another column starts it, too. That goes for cards
+- that were already waiting when the main session came to this board, for example with an update,
+- that were queued from another device: only the computer running the board may start Claude,
+- on which you pressed **Stop**.
+
+**Switching it off.** Turn off **Main session** in Settings ⚙️ if you'd rather start Claude yourself with
+[`/ticketrail-work`](#several-claudes-at-once-named-workers-). Everything then works as it did without it.
+
+> 💡 Good to know
+> - A Claude you start with `/ticketrail-work` goes first: while it is there, the main session leaves it the cards it
+>   takes. When it has been gone for about a minute (ten minutes without a sign of life in the middle of a card), the
+>   main session takes over. No card is ever worked twice.
+> - A card sent to a named worker waits for that worker.
+> - The main session and folder sessions can work at the same time, in the same project folder. Together at most 3 run at once.
 
 ### Skills: teach Claude your house rules 📚
 
@@ -531,14 +534,14 @@ and the result lands in *Done* like any other card.
 
 ### Several Claudes at once: named workers 🤖
 
-One Claude works one card at a time. Want more done in parallel? Start **several** Claude
-windows for the same space and give each one a **name** and a **job**.
+One Claude works one card at a time. Want more done in parallel? For advanced users: start **several**
+Claudes for the same space in Terminal windows and give each one a **name** and a **job**.
 
 **Step 1: label your cards.** Open a card and add a label in the **Labels** box, for example
 `frontend` for anything about how the app looks, and `backend` for everything behind the scenes.
 
 **Step 2: start one Claude per job.** For each worker, open a new Terminal window, go to the project
-and start Claude (the same line as in step 5 of *Adding a new space*). Then type `/ticketrail-work`
+and start Claude (`cd ~/projects/my-app && claude`). Then type `/ticketrail-work`
 followed by a **name** and, after `--only`, **which cards** it should take:
 
 ```
@@ -548,8 +551,16 @@ followed by a **name** and, after `--only`, **which cards** it should take:
 /ticketrail-work be --only label:backend
 ```
 
+<p align="center">
+  <img src="docs/images/guide-claude.png" alt="A Terminal window: cd into the project and start claude, then type /ticketrail-work" width="560">
+</p>
+
+> 💡 **The very first time** in a space, Claude may say it has *installed the Ticketrail hooks*
+> and asks you to restart it. Those are small helpers that send its questions to the board instead
+> of the Terminal. When it fits, close the window, open a new one and start it again.
+
 Now `fe` only picks up cards labelled *frontend*, and `be` only those labelled *backend*. A plain
-`/ticketrail-work` without a name takes any card.
+`/ticketrail-work` without a name takes any card. The main session works what they leave.
 
 **Step 3: check who's on duty.** Click the dot at the top right of the board. It lists every waiting
 worker with its name and its filter.
@@ -566,8 +577,8 @@ name. Only that worker may take the card. **Any** lets every worker take it agai
 ### A folder with its own session (no terminal needed) 📂
 
 Want folder A and folder B worked separately, so A's Claude never knows what B's is doing? Give
-each folder **its own session**. The board then starts that folder's Claude by itself: you don't
-open a terminal for it.
+each folder **its own session**: a separate memory. The board starts that folder's Claude by itself,
+just like the main session, which works all other cards.
 
 **Step 1: tick the box.** Click **Folders** in the header. When you add a folder, tick **Run folder
 with own session**. For an existing folder, tick **Own session** in its row.
@@ -666,11 +677,11 @@ has cleaned up the session, what is left of its runs is in the **Session** tab o
 
 **Switching it off.** Untick **Own session** whenever you like. If the folder's Claude is in the
 middle of a card, it finishes that card and takes no more. The folder's other cards go
-to your normal `/ticketrail-work` worker again.
+to the main session again.
 
 > 💡 Good to know
 > - Each folder session is a real Claude Code session on your account. Two folders working at the
->   same time cost twice as much. At most 3 folder sessions run at once; the rest wait their turn.
+>   same time cost twice as much. At most 3 sessions run at once, the main one included; the rest wait their turn.
 > - Separate sessions mean separate *memories*, not separate *files*: they all work in the same
 >   project folder. If two folders change the same file at the same time, they can get in each
 >   other's way.
@@ -761,7 +772,8 @@ by itself. To say no without stopping Claude, press <b>Deny</b> on the card inst
 
 Red (<i>offline</i>) means the page can't reach the board server. Reload the page, and if that
 doesn't help, start the board again with <code>./start.sh</code>. Grey (<i>no worker</i>) means nobody
-is picking up cards right now. Do step 5 of <a href="#adding-a-new-space-">Adding a new space</a> again.
+is picking up cards right now: the main session is switched off. Turn it on under Settings. Yellow (<i>Claude
+stopped</i>) means Claude could not start or ended with an error; <b>Sessions</b> says why.
 </details>
 
 ---
@@ -805,11 +817,11 @@ commands, then:
 
 ```
 /ticketrail-start     # starts the board at http://localhost:4321
-/ticketrail-work      # here or in a second session — Claude starts pulling cards
 ```
 
-`/ticketrail-work` blocks on the board and takes a card the moment you drag one into **Plan** or
-**Implement**. Wrap it in `/loop /ticketrail-work` to leave it running unattended.
+Drag a card into **Plan** or **Implement** and the board starts Claude for it: the
+[main session](#the-main-session). To work cards in a Claude Code session of your own instead, run
+`/ticketrail-work` there; it takes a card the moment you drag one. See [Leaving a worker running](#leaving-a-worker-running).
 
 **After updating Ticketrail**, run `ticketrail init --force` in each project. Plain `init` only adds
 what is missing, so the skill and commands in `.claude/` would stay at the old version; `--force`
@@ -830,9 +842,8 @@ behind a confirmation, or add one with **Add space**, which opens your OS's real
 chooser. A folder that has no board yet is initialised as one — the same thing
 `ticketrail init` does — so adding a project no longer means a trip to a terminal.
 
-What the modal *cannot* do is start the worker: that needs a Claude Code session whose working
-directory is the project, so each row hands you the `cd … && claude` to run, and you type
-`/ticketrail-work` there. Removing a space only unregisters it; nothing on disk is touched.
+The server runs the [main session](#the-main-session) of every space, also of those nobody has open. Removing a
+space ends its sessions (a card in work goes back to its lane) and unregisters it; nothing else on disk is touched.
 
 The same operations from a terminal:
 
@@ -1049,7 +1060,9 @@ now, also those waiting for your answer.
   <img src="docs/images/guide-relations.png" alt="The Sessions view: one panel per session with its size, the card it works on, what it knows and the cards it remembers" width="820">
 </p>
 
-Each folder with [its own session](#folders) has a panel, running ones first:
+The [main session](#the-main-session) comes first, also while it is idle or has never run. Below its panel are its
+settings (on or off, model, permissions) and the cards on hold. Each folder with [its own session](#folders) has a panel
+like it, running ones first:
 
 - **On the left:** the folder's model, whether the session is running, idle, waiting on you or stopped
   with an error, and its size. Claude reads that many tokens again with every step. From 200,000 on,
@@ -1149,7 +1162,7 @@ To sort folders, drag a folder's header above another folder's header, or onto t
 Deleting a folder keeps its cards, unfiled. Its [context files](#context-files) are deleted.
 
 A folder can also run with its **own session**: the board server starts a Claude Code session for it
-when one of its cards is queued, and no other worker takes those cards. Switch it with the checkbox
+when one of its cards is queued, and no other worker, nor the main session, takes those cards. Switch it with the checkbox
 in **Folders**, in a card's **Folder** box, or with `folder session`. The guide explains it under
 [A folder with its own session](#a-folder-with-its-own-session-no-terminal-needed-).
 
@@ -1252,7 +1265,26 @@ replaces it, because `/ticketrail-work` depends on it. You can still edit it, bu
 symlink to somewhere else is shown but cannot be edited or deleted from here. Personal skills in
 `~/.claude/skills` are not part of the project and are not listed.
 
+## The main session
+
+The server starts a Claude Code session for a board when a card waits in Plan or Implement that no other session
+takes: cards without a folder, and cards in folders without their own session. It is run like a folder's own session
+(`claude -p … --resume`, claiming with `next --folder main-session`), with the same careful permissions at first.
+Its settings are the `main` entry in `.ticketrail/folders.json`; `ticketrail folder session main-session off` and
+`folder model main-session <name>` change them from the CLI.
+
+- **Holds.** A queued card with `hold` set is not taken by the main session, but by any other worker: `update` (it waited
+  before the first start on this machine, noted in `.runtime/main-session-admitted`), `remote` (written by a request that is
+  not from this machine) or `stopped`. Changing or starting the main session is only possible from this machine.
+- **Terminal workers go first.** `next` and `wait` outside a session the board started note in `.runtime/terminals/` which
+  cards that worker takes and until when it counts as there: 45 s after its last heartbeat, 60 s between cards, 10
+  minutes without a sign of life on a card.
+- **Several servers.** Only one server runs a board's sessions; it holds `.runtime/sessions-owner.json`. Another one shows
+  them, and takes over once the first is gone.
+
 ## Leaving a worker running
+
+This is for working cards in a Claude Code session of your own. The main session needs none of it.
 
 `/ticketrail-work` can stay on all day. When nothing is queued, Claude starts `ticketrail wait` as a
 background task and ends its turn. The model is not running, so **an idle worker uses no
@@ -1265,16 +1297,18 @@ whether the browser can reach the server:
 
 | Label | Meaning |
 |---|---|
-| `worker ready` (green) | a worker is waiting in `wait`, or ran a command in the last 45 s |
+| `ready` (green) | the main session is on and starts with the next card |
+| `Claude stopped` (amber) | the main session ended with an error; hover for the reason. It is tried again by itself |
+| `worker ready` (green) | the main session is off, and a worker is waiting in `wait` or ran a command in the last 45 s |
 | `working` (green, pulsing) | a card is In Progress and its worker has checked in recently |
 | `stalled?` (amber) | a card is In Progress, but no worker has checked in for 10 minutes |
-| `folder sessions` (green) | no `/ticketrail-work` is running, but some folders [start their own Claude](#a-folder-with-its-own-session-no-terminal-needed-); cards outside them still need a worker |
-| `no worker` (grey) | nothing is working this board: run `/ticketrail-work` |
+| `folder sessions` (green) | the main session is off and no `/ticketrail-work` is running, but some folders [start their own Claude](#a-folder-with-its-own-session-no-terminal-needed-) |
+| `no worker` (grey) | nothing is working this board: switch the main session on, or run `/ticketrail-work` |
 | `offline` (red) | the board server is not reachable |
 
 While it waits, `wait` keeps a heartbeat file in `.ticketrail/.runtime/workers/`, and every
 worker command (`next`, `log`, `ask`, `plan`, `done`, …) stamps the time it last ran. Close the
-session and the header turns grey within about 45 s.
+session and, with the main session off, the header turns grey within about 45 s.
 
 Older versions of the worker woke up every ~8 minutes and stopped after three empty waits. That is
 why a card added to a quiet board used to sit there until you ran `/ticketrail-work` again. Refresh
@@ -1410,7 +1444,7 @@ next [--wait] [--timeout 500]    claim the top card of Implement, else Plan  -> 
 wait [--timeout 0]               block until Plan/Implement has a card; never claims (0 = no limit)
   both take --worker <name> and --only <filter> for named workers, e.g.
   --worker fe --only label:frontend,type:bug   (label: agent: folder: type:, "none" allowed)
-  --folder <name>: be that folder's own session (the board starts these itself)
+  --folder <name>: be that folder's own session, or main-session (the board starts these itself)
 check <id>                       has the user pulled this card back?          -> JSON
 log <id> "text" [--kind]         append to the card's activity feed
 ask <id> "question" [--wait]     park on User Input, block for the answer     -> JSON

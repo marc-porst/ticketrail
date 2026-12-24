@@ -3,9 +3,10 @@ import { Store } from '../../core/store.ts';
 import { findRoot } from '../../core/paths.ts';
 import { waitFor } from '../../core/watch.ts';
 import { startHeartbeat, touchWorker } from '../../core/presence.ts';
+import { terminalActive } from '../../core/terminal.ts';
 import { COLUMN_LABELS, isHeld, type Message, type Task, type TerminalWait } from '../../core/task.ts';
 import { SENSITIVE_RULES, grantsFor, parseRule, ruleText, type Grant, type PermissionRule } from '../../core/permissions.ts';
-import type { Folder } from '../../core/folder.ts';
+import { MAIN_SESSION, type Folder } from '../../core/folder.ts';
 import { flagNumber, type Args } from '../args.ts';
 
 /**
@@ -269,27 +270,36 @@ function permit(decision: PermissionOutput['hookSpecificOutput']['decision']): P
   return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } };
 }
 
+const named = (folder: Folder) => (folder.id === MAIN_SESSION ? 'the main session' : `folder ${folder.name}`);
+
+/** Whose lasting rights a prompt on this card can add to: the main session's when it is the one asking, else those of the card's folder with its own session. */
+function rightsOwner(store: Store, card: Task, session: string | undefined): Folder | null {
+  const main = store.main();
+  if (session && main.sessionId === session) return main;
+  return store.folders().find((f) => f.id === card.folder && f.ownSession) ?? null;
+}
+
 /**
  * The user allowed something from now on. The running session gets the rules
  * at once; a folder also keeps them for its next runs, and the card notes it.
  * If they cannot be kept, this one call is still allowed and the card says so.
  */
-function grantStanding(store: Store, card: Task, input: HookInput, grant: Grant, cardFolder: Folder | null): PermissionOutput {
+function grantStanding(store: Store, card: Task, input: HookInput, grant: Grant, owner: Folder | null): PermissionOutput {
   const texts = grant.rules.map(ruleText);
   const { what } = grant;
   try {
-    const folder = store.keepGrant(grant.scope, texts, { folder: card.folder, session: input.session_id ?? '' });
+    const folder = store.keepGrant(grant.scope, texts, { folder: owner?.id ?? null, session: input.session_id ?? '' });
     store.activity(
       card.id,
       grant.scope === 'folder'
-        ? `You allowed for folder ${folder!.name} from now on: ${what}`
-        : `You allowed for this session${folder ? ` of folder ${folder.name}` : ''}: ${what}`,
+        ? `You allowed for ${named(folder!)} from now on: ${what}`
+        : `You allowed for this session${folder ? ` of ${named(folder)}` : ''}: ${what}`,
     );
     const updates: PermissionUpdate[] = [{ type: 'addRules', rules: grant.rules, behavior: 'allow', destination: 'session' }];
     // all of Bash leaves out what the button said it does. The board starts a folder's session
     // with these already, but a worker in a terminal has not got them.
     if (texts.includes('Bash')) {
-      const except = { ask: cardFolder?.rules.ask ?? SENSITIVE_RULES, deny: cardFolder?.rules.deny ?? [] };
+      const except = { ask: owner?.rules.ask ?? SENSITIVE_RULES, deny: owner?.rules.deny ?? [] };
       for (const behavior of ['ask', 'deny'] as const) {
         const rules = except[behavior].map(parseRule);
         if (rules.length) updates.push({ type: 'addRules', rules, behavior, destination: 'session' });
@@ -310,8 +320,11 @@ function grantStanding(store: Store, card: Task, input: HookInput, grant: Grant,
  */
 async function permissionOnBoard(store: Store, card: Task, input: HookInput, timeoutMs: number): Promise<PermissionOutput | null> {
   const name = input.tool_name ?? 'a tool';
-  const folder = card.folder ? store.folders().find((f) => f.id === card.folder && f.ownSession) ?? null : null;
-  const grants = grantsFor({ tool: name, suggestions: input.permission_suggestions }, { root: store.root, folder });
+  const folder = rightsOwner(store, card, input.session_id);
+  const grants = grantsFor(
+    { tool: name, suggestions: input.permission_suggestions },
+    { root: store.root, folder: folder && { name: folder.name, rules: folder.rules, main: folder.id === MAIN_SESSION } },
+  );
   const { messages } = store.askAll(
     card.id,
     [
@@ -462,7 +475,10 @@ export async function hookCommand(args: Args, positional: string[]): Promise<voi
     const root = findRoot(input.cwd || process.cwd());
     if (!root) return;
     const seconds = flagNumber(args, 'timeout', DEFAULT_WAIT_S);
-    const output = await runHook(new Store(root), event, input, { timeoutMs: Math.max(1, seconds) * 1000 });
+    const store = new Store(root);
+    // a worker in a terminal is still at it, so the main session leaves it its next cards
+    if (input.session_id && store.cardOfSession(input.session_id)) terminalActive(store, { session: input.session_id });
+    const output = await runHook(store, event, input, { timeoutMs: Math.max(1, seconds) * 1000 });
     if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (err) {
     process.stderr.write(`ticketrail hook ${event}: ${(err as Error).message}\n`);

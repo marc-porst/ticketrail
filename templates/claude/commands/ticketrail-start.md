@@ -13,5 +13,6 @@ Start the Ticketrail board for this project.
    - drag to **Plan** for Claude to plan, or **Implement** to skip straight to building,
    - review a plan in **Planned**, edit it, then drag to **Implement**,
    - answer Claude's questions inside the card when it lands in **User Input**.
-5. Tell them to run `/ticketrail-work` (here or in a second session) so Claude starts picking
-   cards up, and stop there — do not start the worker yourself unless they ask.
+5. Tell them that Claude starts by itself for every card in Plan or Implement, and that **Sessions**
+   in the board shows it. Stop there: do not start `/ticketrail-work`; it is only for users who want
+   to work cards in a terminal of their own, or switched the main session off.

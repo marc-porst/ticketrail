@@ -1,5 +1,5 @@
 import type { Connection } from './useBoard.ts';
-import type { Folder, Task, WorkerPresence } from './types.ts';
+import { MAIN_SESSION, type Folder, type Task, type WorkerPresence } from './types.ts';
 
 /** A worker that ran a command this recently still counts as there between cards. */
 export const READY_GRACE_MS = 45_000;
@@ -51,6 +51,13 @@ export function describeIndicator(
       pulse: false,
     };
   }
+  const main = sessions.find((s) => s.folder === MAIN_SESSION);
+  if (main?.status === 'error') {
+    return { tone: 'amber', label: 'Claude stopped', title: `The main session stopped: ${main.lastError ?? 'unknown error'}`, pulse: false };
+  }
+  if (main) {
+    return { tone: 'green', label: 'ready', title: 'Drag a card to Plan or Implement and Claude starts by itself', pulse: false };
+  }
   if (workers.waiting > 0 || seen < READY_GRACE_MS) {
     return { tone: 'green', label: 'worker ready', title: '/ticketrail-work is waiting for cards', pulse: false };
   }
@@ -60,25 +67,27 @@ export function describeIndicator(
       label: 'folder sessions',
       title:
         'Folders with their own session start Claude by themselves when a card arrives. ' +
-        'Cards outside them still need /ticketrail-work.',
+        'Other cards wait: the main session is switched off under Settings, so they need /ticketrail-work.',
       pulse: false,
     };
   }
   return {
     tone: 'grey',
     label: 'no worker',
-    title: 'Nothing is working this board. Run /ticketrail-work in Claude Code to start a worker.',
+    title: 'Nothing is working this board. Switch the main session on under Settings, or run /ticketrail-work in Claude Code.',
     pulse: false,
   };
 }
 
 /**
  * Would nobody pick this queued card up? True when the card waits in Plan or
- * Implement, its folder has no session of its own, and no worker is around.
+ * Implement, neither the main session nor one of its folder's own takes it,
+ * and no worker is around.
  */
 export function nobodyToWork(task: Task, folders: Folder[], workers: WorkerPresence | undefined, tasks: Task[], now: number = Date.now()): boolean {
   if (!workers || (task.column !== 'plan' && task.column !== 'implement')) return false;
   if (folders.some((f) => f.id === task.folder && f.ownSession)) return false;
+  if (!task.worker && workers.folderSessions?.some((s) => s.folder === MAIN_SESSION)) return false;
   if (workers.waiting > 0 || tasks.some((t) => t.column === 'in-progress')) return false;
   return !workers.lastSeen || now - Date.parse(workers.lastSeen) >= READY_GRACE_MS;
 }

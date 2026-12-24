@@ -33,6 +33,7 @@ export function forWorker(store: Store, task: Task) {
     waiting: _waiting,
     cancelRequested: _cancelRequested,
     archived: _archived,
+    hold: _hold,
     model: _model,
     createdAt: _createdAt,
     updatedAt: _updatedAt,

@@ -2,6 +2,14 @@ import { cleanRules, normalizeRules, type FolderRules } from './permissions.ts';
 import type { Task } from './task.ts';
 
 /**
+ * The board's main session: the Claude that takes every card without a folder
+ * and every card in a folder without its own session. It is stored and run
+ * like a folder's own session, under this id, but it is not a folder: no card
+ * is ever filed in it, and `folders()` does not list it. Also its worker name.
+ */
+export const MAIN_SESSION = 'main-session';
+
+/**
  * Folders group cards across the whole board. A card keeps its folder as it
  * moves between lanes; each lane draws the folder as a group holding only its
  * own cards. Folders are optional -- a board without any looks exactly as it
@@ -93,6 +101,21 @@ export function normalizeFolders(raw: any): Folder[] {
   return out.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.createdAt < b.createdAt ? -1 : 1));
 }
 
+/**
+ * The main session's settings from folders.json. On unless switched off, so a
+ * board written before it existed has it too, with a new folder's rights.
+ */
+export function normalizeMain(raw: any): Folder {
+  const main = raw?.main && typeof raw.main === 'object' && !Array.isArray(raw.main) ? raw.main : {};
+  const [read] = normalizeFolders([{ ...main, id: MAIN_SESSION, name: 'Main session' }]);
+  return { ...read, ownSession: main.ownSession !== false };
+}
+
+/** How messages on a card name a session the board runs. */
+export function sessionLabel(folder: Pick<Folder, 'id' | 'name'>): string {
+  return folder.id === MAIN_SESSION ? 'The main session' : `Folder ${folder.name}'s session`;
+}
+
 /** The folder a card is shown in: its own, unless that folder no longer exists. */
 export function effectiveFolder(task: Pick<Task, 'folder'>, folders: readonly Folder[]): string | null {
   return task.folder && folders.some((f) => f.id === task.folder) ? task.folder : null;
@@ -119,7 +142,7 @@ export function laneOrder<T extends Pick<Task, 'folder' | 'order' | 'number'>>(t
 /** Who is asking to claim: a named worker, a folder's session, and the worker's own filter. */
 export interface Claimant {
   worker: string | null;
-  /** The folder whose session this is (`--folder`), or null for an ordinary worker. */
+  /** The folder whose session this is (`--folder`), MAIN_SESSION for the board's main one, or null for an ordinary worker. */
   folder: string | null;
   match: (task: Task) => boolean;
 }
@@ -128,18 +151,21 @@ export interface Claimant {
  * May this worker claim this card? A folder with its own session keeps its
  * cards for that session alone, whatever any filter or Worker box says, so
  * its context never mixes with another folder's. A folder session takes only
- * its folder's cards. Everything else follows the ordinary rule: a card sent
+ * its folder's cards. The main session takes the rest, except cards sent to
+ * another worker and cards on hold. Everything else follows the ordinary rule: a card sent
  * to a worker waits for that worker, otherwise the filter decides.
  */
 export function mayClaim(task: Task, folders: readonly Folder[], who: Claimant): boolean {
   const folder = effectiveFolder(task, folders);
   if (folder && folders.some((f) => f.id === folder && f.ownSession)) return who.folder === folder && who.match(task);
+  if (who.folder === MAIN_SESSION) return (!task.worker || task.worker === who.worker) && !task.hold && who.match(task);
   if (who.folder) return folder === who.folder && who.match(task);
   return task.worker ? task.worker === who.worker : who.match(task);
 }
 
 /** The worker name a folder session goes by: `folder-<name>`, made safe for `--worker`. */
 export function folderWorkerName(folder: Pick<Folder, 'name' | 'id'>): string {
+  if (folder.id === MAIN_SESSION) return MAIN_SESSION;
   const slug = folder.name
     .toLowerCase()
     .normalize('NFKD')
